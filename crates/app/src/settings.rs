@@ -54,6 +54,17 @@ impl ThemePreference {
             Self::Dark => true,
         }
     }
+
+    /// Returns the next preference in the toggle cycle:
+    /// `System -> Light -> Dark -> System`.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::System => Self::Light,
+            Self::Light => Self::Dark,
+            Self::Dark => Self::System,
+        }
+    }
 }
 
 /// Error from loading or saving settings.
@@ -235,6 +246,18 @@ mod tests {
         assert_eq!(ThemePreference::parse("dark"), Some(ThemePreference::Dark));
         assert_eq!(ThemePreference::parse("sepia"), None);
         assert_eq!(ThemePreference::Dark.as_str(), "dark");
+    }
+
+    #[test]
+    fn theme_preference_cycles_through_system_light_dark() {
+        assert_eq!(ThemePreference::System.next(), ThemePreference::Light);
+        assert_eq!(ThemePreference::Light.next(), ThemePreference::Dark);
+        assert_eq!(ThemePreference::Dark.next(), ThemePreference::System);
+        let mut preference = ThemePreference::System;
+        for _ in 0..3 {
+            preference = preference.next();
+        }
+        assert_eq!(preference, ThemePreference::System);
     }
 
     #[test]

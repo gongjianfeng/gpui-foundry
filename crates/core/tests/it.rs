@@ -86,23 +86,24 @@ fn undo_redo_accounts_round_trip_against_the_persisted_document() {
         note: Note::new(NoteId::new(2), "B", "b", 2),
     };
     let inverse_first = store.apply(&mut document, &first).unwrap();
-    store.apply(&mut document, &second).unwrap();
+    let inverse_second = store.apply(&mut document, &second).unwrap();
     assert_eq!(document.notes()[0].id, NoteId::new(2));
 
-    // Undo both edits, then redo the first one.
-    let inverse_second = Edit::Remove {
-        id: NoteId::new(2),
-    }
-    .apply(&mut document)
-    .unwrap();
-    inverse_first.apply(&mut document).unwrap();
+    // Undo both edits by applying their inverses; each apply returns the edit
+    // that redoes it.
+    let redo_second = store.apply(&mut document, &inverse_second).unwrap();
+    let redo_first = store.apply(&mut document, &inverse_first).unwrap();
     assert!(document.is_empty());
+    assert_eq!(redo_first, first);
+    assert_eq!(redo_second, second);
 
+    // Redo both edits in the order the redo stack replays them and persist.
+    store.apply(&mut document, &redo_first).unwrap();
+    store.apply(&mut document, &redo_second).unwrap();
+    assert_eq!(document.notes()[0].id, NoteId::new(2));
     store.save(&document).unwrap();
-    let mut restored = store.load().unwrap();
-    store.apply(&mut restored, &first).unwrap();
-    assert_eq!(restored, NotesStore::new(dir.path().join("notes.json")).load().unwrap());
-    let _ = inverse_second;
+    let restored = NotesStore::new(dir.path().join("notes.json")).load().unwrap();
+    assert_eq!(restored, document);
 }
 
 #[test]

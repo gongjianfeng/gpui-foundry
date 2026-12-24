@@ -12,6 +12,62 @@ mod common;
 {% if preset != "minimal" %}
 mod standard;
 {% endif %}
+{% if preset == "full" %}
+/// Full-preset checks: build commit injection and release configuration.
+///
+/// `build.rs` injects `BUILD_COMMIT` at compile time (explicit override, CI
+/// SHA, local git SHA or `dev`); the About page renders `<version> (<commit>)`.
+/// Set `EXPECT_BUILD_COMMIT` when building to assert an exact value, for
+/// example:
+///
+/// ```sh
+/// GITHUB_SHA=abc1234 EXPECT_BUILD_COMMIT=abc1234 cargo nextest run --workspace
+/// ```
+mod full {
+    use std::path::Path;
+
+    use app::about::AboutInfo;
+
+    #[test]
+    fn version_display_includes_the_injected_build_commit() {
+        let info = AboutInfo::bundled();
+        assert_eq!(info.commit, env!("BUILD_COMMIT"));
+        assert!(
+            info.commit == "dev" || info.commit.len() == 7,
+            "expected a short 7-character SHA or `dev`, got {:?}",
+            info.commit
+        );
+        assert_eq!(
+            info.version_with_commit(),
+            format!("{} ({})", info.version, info.commit)
+        );
+        if let Ok(expected) = std::env::var("EXPECT_BUILD_COMMIT") {
+            assert_eq!(info.commit, expected);
+        }
+    }
+
+    #[test]
+    fn release_configuration_files_are_generated() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        for path in [
+            "dist-workspace.toml",
+            "release-please-config.json",
+            ".release-please-manifest.json",
+            ".github/workflows/release.yml",
+            ".github/workflows/release-please.yml",
+            ".github/workflows/macos-app.yml",
+            "tools/bundle/macos-release.sh",
+            "version.txt",
+        ] {
+            assert!(root.join(path).is_file(), "missing {path}");
+        }
+    }
+}
+{% endif %}
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -198,39 +254,171 @@ fn corrupt_notes_file_shows_error_page_until_retry(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn theme_toggle_flips_theme_and_persists_the_preference(cx: &mut TestAppContext) {
+fn app_dry_run_retry_keeps_the_store_in_memory(cx: &mut TestAppContext) {
+    let dir = TempDir::new("dry-run-retry");
+    let paths = AppPaths::from_root(dir.path());
+    std::fs::write(paths.notes_file(), "{ not valid json").unwrap();
+
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let sink_log = Rc::clone(&log);
+    let hooks = Hooks::resolve(
+        |key| (key == "APP_DRY_RUN").then(|| "1".to_owned()),
+        move |line| sink_log.borrow_mut().push(line.to_owned()),
+    );
+    let (handle, _view) = open_app_with_hooks(cx, paths.clone(), hooks);
+    let window_handle = handle.into();
+
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("error-page").visible());
+        // Repair the corrupt file, then click Retry: the model is rebuilt on a
+        // dry-run store, so later edits stay in memory.
+        write_document(
+            &paths,
+            vec![Note::new(NoteId::new(1), "Recovered", "ok", 1)],
+        );
+        window.click("error-retry", cx);
+        window.render_frame(cx);
+        assert!(window.find("notes-app").visible());
+        assert!(window.find("note-1").visible());
+        window.click("new-note", cx);
+    })
+    .unwrap();
+    let repaired_bytes = std::fs::read(paths.notes_file()).unwrap();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.find("note-2").visible(),
+            "retry keeps the dry-run in-memory notes"
+        );
+        window.click("note-title", cx);
+        window.input("Dry retry title", cx);
+    })
+    .unwrap();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("note-title").value(), Some("Dry retry title"));
+    })
+    .unwrap();
+
+    assert_eq!(
+        std::fs::read(paths.notes_file()).unwrap(),
+        repaired_bytes,
+        "retry after a dry-run error must not write notes.json"
+    );
+    let lines = log.borrow();
+    for expected in ["[dry-run] NewNote", "[dry-run] EditNote"] {
+        assert!(
+            lines.iter().any(|line| line == expected),
+            "missing {expected:?} in {lines:?}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn persisted_system_preference_follows_the_startup_appearance(cx: &mut TestAppContext) {
+    let dir = TempDir::new("system-startup");
+    let paths = AppPaths::from_root(dir.path());
+    std::fs::write(paths.settings_file(), r#"{"theme":"system"}"#).unwrap();
+    let (handle, _view) = open_app(cx, paths);
+    cx.update_window(handle.into(), |_, _window, cx| {
+        assert!(
+            !Theme::global(cx).is_dark(),
+            "System resolves from the light test window"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn system_preference_follows_runtime_appearance_and_fixed_ones_ignore_it(
+    cx: &mut TestAppContext,
+) {
+    let dir = TempDir::new("system-appearance");
+    let paths = AppPaths::from_root(dir.path());
+    let (handle, view) = open_app(cx, paths.clone());
+    let window_handle = handle.into();
+
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            Settings::load(paths.settings_file()).unwrap().theme(),
+            ThemePreference::System
+        );
+        assert!(!Theme::global(cx).is_dark());
+        // The window appearance observer forwards OS changes here.
+        view.update(cx, |view, cx| view.apply_system_appearance(true, cx));
+        assert!(Theme::global(cx).is_dark());
+        view.update(cx, |view, cx| view.apply_system_appearance(false, cx));
+        assert!(!Theme::global(cx).is_dark());
+        window.click("toggle-theme", cx); // System -> Light
+    })
+    .unwrap();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        view.update(cx, |view, cx| view.apply_system_appearance(true, cx));
+        assert!(
+            !Theme::global(cx).is_dark(),
+            "Light ignores system appearance changes"
+        );
+        window.click("toggle-theme", cx); // Light -> Dark
+    })
+    .unwrap();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        view.update(cx, |view, cx| view.apply_system_appearance(false, cx));
+        assert!(
+            Theme::global(cx).is_dark(),
+            "Dark ignores system appearance changes"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn theme_toggle_cycles_system_light_dark_and_persists_the_preference(cx: &mut TestAppContext) {
     let dir = TempDir::new("theme");
     let paths = AppPaths::from_root(dir.path());
     let (handle, _view) = open_app(cx, paths.clone());
-    cx.update_window(handle.into(), |_, window, cx| {
-        window.render_frame(cx);
-        let before = Theme::global(cx).is_dark();
+    let window_handle = handle.into();
 
-        window.click("toggle-theme", cx);
+    // Default preference is System; the test window is light.
+    cx.update_window(window_handle, |_, window, cx| {
         window.render_frame(cx);
-        let after_first = Theme::global(cx).is_dark();
-        assert_ne!(after_first, before);
-        let expected = if after_first {
-            ThemePreference::Dark
-        } else {
-            ThemePreference::Light
-        };
-        assert_eq!(
-            Settings::load(paths.settings_file()).unwrap().theme(),
-            expected
+        assert!(!Theme::global(cx).is_dark());
+        assert!(
+            Settings::load(paths.settings_file()).unwrap().get("theme").is_none(),
+            "no theme preference is stored until toggled"
         );
-
-        window.click("toggle-theme", cx);
+        window.click("toggle-theme", cx); // System -> Light
+    })
+    .unwrap();
+    cx.update_window(window_handle, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(Theme::global(cx).is_dark(), before);
-        let expected_second = if before {
-            ThemePreference::Dark
-        } else {
-            ThemePreference::Light
-        };
+        assert!(!Theme::global(cx).is_dark());
         assert_eq!(
             Settings::load(paths.settings_file()).unwrap().theme(),
-            expected_second
+            ThemePreference::Light
+        );
+        window.click("toggle-theme", cx); // Light -> Dark
+    })
+    .unwrap();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(Theme::global(cx).is_dark());
+        assert_eq!(
+            Settings::load(paths.settings_file()).unwrap().theme(),
+            ThemePreference::Dark
+        );
+        window.click("toggle-theme", cx); // Dark -> System
+    })
+    .unwrap();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!Theme::global(cx).is_dark());
+        assert_eq!(
+            Settings::load(paths.settings_file()).unwrap().theme(),
+            ThemePreference::System
         );
     })
     .unwrap();

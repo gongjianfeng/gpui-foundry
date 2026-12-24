@@ -98,6 +98,9 @@ fn action_index(id: &str) -> usize {
 fn palette_opens_from_registry_shortcut_filters_runs_and_closes(cx: &mut TestAppContext) {
     let dir = TempDir::new("palette");
     let paths = AppPaths::from_root(dir.path());
+    // Start from Light so the palette's Toggle Theme (Light -> Dark) visibly
+    // changes the palette instead of cycling System -> Light.
+    std::fs::write(paths.settings_file(), r#"{"theme":"light"}"#).unwrap();
     let (handle, _view) = open_app(cx, paths);
     let window_handle = handle.into();
 
@@ -501,16 +504,39 @@ fn undo_redo_restore_the_exact_core_edit_states(cx: &mut TestAppContext) {
 
 #[test]
 fn every_registered_action_has_localized_text() {
-    for language in Language::ALL {
-        for def in actions::ACTIONS {
-            let label = i18n::action_label(language, def.id)
-                .unwrap_or_else(|| panic!("{} has no label for {language:?}", def.id));
-            let sentence = i18n::action_sentence(language, def.id)
-                .unwrap_or_else(|| panic!("{} has no sentence for {language:?}", def.id));
-            assert!(!label.is_empty(), "{} label ({language:?})", def.id);
-            assert!(!sentence.is_empty(), "{} sentence ({language:?})", def.id);
-        }
+    for def in actions::ACTIONS {
+        let english_label = i18n::action_label(Language::English, def.id)
+            .unwrap_or_else(|| panic!("{} has no English label", def.id));
+        let chinese_label = i18n::action_label(Language::Chinese, def.id)
+            .unwrap_or_else(|| panic!("{} has no Chinese label", def.id));
+        let english_sentence = i18n::action_sentence(Language::English, def.id)
+            .unwrap_or_else(|| panic!("{} has no English sentence", def.id));
+        let chinese_sentence = i18n::action_sentence(Language::Chinese, def.id)
+            .unwrap_or_else(|| panic!("{} has no Chinese sentence", def.id));
+        assert_eq!(english_label, def.label, "{} English label matches the registry", def.id);
+        assert_eq!(
+            english_sentence, def.sentence,
+            "{} English sentence matches the registry",
+            def.id
+        );
+        assert_ne!(chinese_label, english_label, "{} label is localized", def.id);
+        assert_ne!(
+            chinese_sentence, english_sentence,
+            "{} sentence is localized",
+            def.id
+        );
     }
+}
+
+#[test]
+fn i18n_and_the_action_registry_list_the_same_actions() {
+    let registry: std::collections::BTreeSet<&str> =
+        actions::ACTIONS.iter().map(|def| def.id).collect();
+    let translated: std::collections::BTreeSet<&str> = i18n::action_ids().collect();
+    assert_eq!(
+        translated, registry,
+        "i18n action texts and actions::ACTIONS must cover the same ids"
+    );
 }
 
 #[gpui_kit::test]
@@ -626,6 +652,42 @@ fn language_switches_localize_ui_and_persist(cx: &mut TestAppContext) {
     assert_eq!(saved["language"], json!("en"));
     assert_eq!(saved["future_setting"], json!({"enabled": true}));
     assert_eq!(saved["count"], json!(3));
+}
+
+#[gpui_kit::test]
+fn untitled_notes_use_the_localized_fallback(cx: &mut TestAppContext) {
+    let dir = TempDir::new("untitled");
+    let paths = AppPaths::from_root(dir.path());
+    write_notes(
+        &paths,
+        vec![Note::new(NoteId::new(1), "   ", "body", 1)],
+    );
+    let (handle, _view) = open_app(cx, paths);
+    let window_handle = handle.into();
+
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        let texts = window_texts(window);
+        assert!(
+            texts.iter().any(|text| text == "(Untitled)"),
+            "English fallback: {texts:?}"
+        );
+        window.click("toggle-language", cx);
+    })
+    .unwrap();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        let texts = window_texts(window);
+        assert!(
+            texts.iter().any(|text| text == "（未命名）"),
+            "localized fallback: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text == "(Untitled)"),
+            "the English fallback is replaced: {texts:?}"
+        );
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

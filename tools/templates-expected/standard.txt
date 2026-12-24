@@ -3,7 +3,6 @@
 # standard modules, add them here and in full.txt, and list them in
 # `[conditional.'preset == "minimal"'] ignore` in cargo-generate.toml.
 # One relative path per line; keep sorted (`LC_ALL=C sort`).
-.cargo/config.toml
 .config/nextest.toml
 .github/renovate.json
 .github/workflows/ci.yml
@@ -16,6 +15,8 @@ CLAUDE.md
 CONTRIBUTING.md
 Cargo.lock
 Cargo.toml
+LICENSE-APACHE
+LICENSE-MIT
 README.md
 SECURITY.md
 SETUP.md

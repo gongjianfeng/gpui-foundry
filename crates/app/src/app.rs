@@ -15,7 +15,6 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _,
     button::Button,
     input::{Input, InputEditsEvent, InputState},
-    Theme,
 };
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::prelude::*;
@@ -191,6 +190,19 @@ fn window_is_dark(window: &Window) -> bool {
     )
 }
 
+/// Builds the notes store for the current run, honouring `APP_DRY_RUN`.
+///
+/// The initial load and the error page's Retry both construct their model
+/// through this helper so a dry-run session never starts writing after a
+/// retry.
+fn build_notes_store(paths: &AppPaths, hooks: &Hooks) -> NotesStore {
+    if hooks.dry_run() {
+        NotesStore::with_dry_run(paths.notes_file())
+    } else {
+        NotesStore::new(paths.notes_file())
+    }
+}
+
 /// What the root view is currently showing.
 enum ViewState {
     Ready(NotesModel),
@@ -202,6 +214,7 @@ pub struct AppView {
     paths: AppPaths,
     hooks: Hooks,
     settings: Settings,
+    theme_preference: ThemePreference,
     state: ViewState,
     title_input: Entity<InputState>,
     body_input: Entity<InputState>,
@@ -252,7 +265,6 @@ impl AppView {
             .and_then(ThemePreference::parse)
             .unwrap_or_else(|| settings.theme());
         theme::apply(cx, theme_preference.is_dark(system_dark));
-
         {% if preset != "minimal" %}
         let language = settings
             .get(i18n::SETTING_KEY)
@@ -270,6 +282,7 @@ impl AppView {
         let subscriptions = vec![
             cx.subscribe(&title_input, Self::on_input_edits),
             cx.subscribe(&body_input, Self::on_input_edits),
+            cx.observe_window_appearance(window, Self::on_window_appearance_changed),
         ];
         {% if preset != "minimal" %}
         let mut subscriptions = subscriptions;
@@ -280,11 +293,7 @@ impl AppView {
             }
         }));
         {% endif %}
-        let notes_store = if hooks.dry_run() {
-            NotesStore::with_dry_run(paths.notes_file())
-        } else {
-            NotesStore::new(paths.notes_file())
-        };
+        let notes_store = build_notes_store(&paths, &hooks);
         let state = match NotesModel::open_with_store(notes_store) {
             Ok(model) => ViewState::Ready(model),
             Err(error) => ViewState::Error {
@@ -309,6 +318,7 @@ impl AppView {
             paths,
             hooks,
             settings,
+            theme_preference,
             state,
             title_input,
             body_input,
@@ -716,16 +726,13 @@ impl AppView {
         cx.notify();
     }
 
-    fn toggle_theme(&mut self, cx: &mut Context<Self>) {
-        let currently_dark = Theme::global(cx).is_dark();
-        let next = if currently_dark {
-            ThemePreference::Light
-        } else {
-            ThemePreference::Dark
-        };
+    fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = self.theme_preference.next();
+        let system_dark = window_is_dark(window);
+        self.theme_preference = next;
         self.settings.set_theme(next);
         let save_result = self.settings.save();
-        theme::apply(cx, next.is_dark(false));
+        theme::apply(cx, next.is_dark(system_dark));
         self.hooks.record("ToggleTheme");
         self.status = save_result.err().map(|error| {
             {% if preset != "minimal" %}
@@ -737,8 +744,26 @@ impl AppView {
         cx.notify();
     }
 
+    /// Re-applies the theme for `system_dark` when the preference is
+    /// [`ThemePreference::System`]; fixed `Light`/`Dark` preferences ignore
+    /// operating-system appearance changes.
+    ///
+    /// The window appearance observer calls this with the window's current
+    /// appearance. Tests call it directly because the test platform does not
+    /// expose OS appearance changes publicly.
+    pub fn apply_system_appearance(&mut self, system_dark: bool, cx: &mut Context<Self>) {
+        if self.theme_preference == ThemePreference::System {
+            theme::apply(cx, system_dark);
+            cx.notify();
+        }
+    }
+
+    fn on_window_appearance_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_system_appearance(window_is_dark(window), cx);
+    }
+
     fn retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match NotesModel::open(self.paths.notes_file()) {
+        match NotesModel::open_with_store(build_notes_store(&self.paths, &self.hooks)) {
             Ok(model) => {
                 self.state = ViewState::Ready(model);
                 self.status = None;
@@ -766,8 +791,8 @@ impl AppView {
         self.delete_note(window, cx);
     }
 
-    fn on_toggle_theme_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_theme(cx);
+    fn on_toggle_theme_click(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_theme(window, cx);
     }
 
     {% if preset != "minimal" %}
@@ -801,10 +826,10 @@ impl AppView {
     fn on_action_toggle_theme(
         &mut self,
         _: &ToggleTheme,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.toggle_theme(cx);
+        self.toggle_theme(window, cx);
     }
 
     #[allow(clippy::unused_self)]
@@ -1069,14 +1094,15 @@ impl AppView {
         let theme = cx.theme();
         let background = theme.background;
         let foreground = theme.foreground;
+        let overrides = self.keybindings.overrides();
         let rows = actions::ACTIONS
             .iter()
             .map(|def| BindingRow {
                 id: def.id.to_owned(),
                 label: self.action_label(def.id).to_owned(),
                 sentence: self.action_sentence(def.id).to_owned(),
-                keys: self.keybindings.effective_keys(def.id, def.keys),
-                overridden: self.keybindings.is_overridden(def.id),
+                keys: actions::effective_keys(def, &overrides),
+                overridden: overrides.contains_key(def.id),
             })
             .collect();
         let labels = KeybindingsLabels {
@@ -1238,6 +1264,15 @@ impl AppView {
             } else {
                 muted
             };
+            {% if preset != "minimal" %}
+            let display_title = if note.title.trim().is_empty() {
+                i18n::text(self.language, Text::Untitled)
+            } else {
+                note.display_title()
+            };
+            {% else %}
+            let display_title = note.display_title();
+            {% endif %}
             div()
                 .id(format!("note-{}", id.get()))
                 .test_support()
@@ -1249,7 +1284,11 @@ impl AppView {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.select_note(id, window, cx);
                 }))
-                .child(note.display_title().to_owned())
+                .child(
+                    div()
+                        .test_text(display_title.to_owned())
+                        .child(display_title.to_owned()),
+                )
                 .into_any_element()
         });
 

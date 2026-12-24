@@ -248,3 +248,17 @@ blocking in `accept()`, so dropping `ServerHandle` joins promptly even if the
 socket file was removed from underneath it. `ServerHandle` must stay alive for
 the whole app run; in standard/full the delivery task owns it.
 {% endif %}
+
+## Following OS appearance changes at runtime
+
+GPUI 0.3 exposes `Context::observe_window_appearance(window, callback)`, which
+runs the callback when the window's `WindowAppearance` changes; `window.appearance()`
+returns `Light`/`VibrantLight`/`Dark`/`VibrantDark` (treat the `Vibrant*`
+variants as dark). The app registers this observer in `AppView::new_with_hooks`
+and re-applies the palette only while the saved preference is `System`.
+GPUI's test platform can simulate an appearance change only through
+`TestWindow::simulate_appearance_change`, which (like `TestAppContext::test_window`)
+is `pub(crate)` inside gpui, so integration tests cannot trigger the observer
+from the outside. `AppView::apply_system_appearance(system_dark, cx)` is the
+public seam the observer calls; tests call it directly to cover the System
+path, while `ThemePreference::next` and `is_dark` cover the pure state machine.

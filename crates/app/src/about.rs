@@ -170,30 +170,105 @@ impl UpdateState {
     }
 }
 
-/// Compares dotted numeric versions; non-numeric versions compare as strings.
+/// Returns whether `candidate` has higher semantic-version precedence than
+/// `current`.
+///
+/// Build metadata is ignored and prerelease identifiers follow semantic-version
+/// rules (`0.2.0-alpha < 0.2.0`, numeric identifiers compare numerically and
+/// sort before non-numeric ones). A version that cannot be parsed never counts
+/// as an update, so a malformed or non-semver tag cannot produce a false
+/// "update available" notice.
 fn is_newer(candidate: &str, current: &str) -> bool {
     match (parse_version(candidate), parse_version(current)) {
-        (Some(candidate), Some(current)) => {
-            let len = candidate.len().max(current.len());
-            for index in 0..len {
-                let left = candidate.get(index).copied().unwrap_or(0);
-                let right = current.get(index).copied().unwrap_or(0);
-                if left != right {
-                    return left > right;
-                }
-            }
-            false
-        }
-        _ => candidate.trim_start_matches('v') != current.trim_start_matches('v'),
+        (Some(candidate), Some(current)) => candidate.precedence(&current).is_gt(),
+        _ => false,
     }
 }
 
-fn parse_version(version: &str) -> Option<Vec<u64>> {
-    version
-        .trim_start_matches('v')
-        .split('.')
-        .map(|part| part.parse::<u64>().ok())
-        .collect()
+#[derive(Debug, PartialEq, Eq)]
+struct Version<'a> {
+    core: [u64; 3],
+    prerelease: Vec<&'a str>,
+}
+
+impl Version<'_> {
+    fn precedence(&self, other: &Self) -> std::cmp::Ordering {
+        let core = self.core.cmp(&other.core);
+        if core != std::cmp::Ordering::Equal {
+            return core;
+        }
+        match (self.prerelease.is_empty(), other.prerelease.is_empty()) {
+            (true, true) => std::cmp::Ordering::Equal,
+            (true, false) => std::cmp::Ordering::Greater,
+            (false, true) => std::cmp::Ordering::Less,
+            (false, false) => {
+                for (left, right) in self.prerelease.iter().zip(&other.prerelease) {
+                    let ordering = compare_identifier(left, right);
+                    if ordering != std::cmp::Ordering::Equal {
+                        return ordering;
+                    }
+                }
+                self.prerelease.len().cmp(&other.prerelease.len())
+            }
+        }
+    }
+}
+
+fn compare_identifier(left: &str, right: &str) -> std::cmp::Ordering {
+    match (numeric_identifier(left), numeric_identifier(right)) {
+        (Some(left), Some(right)) => left.cmp(&right),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => left.cmp(right),
+    }
+}
+
+fn numeric_identifier(identifier: &str) -> Option<u64> {
+    if identifier.bytes().all(|byte| byte.is_ascii_digit()) {
+        identifier.parse().ok()
+    } else {
+        None
+    }
+}
+
+/// Parses a dotted numeric version with an optional leading `v`, optional
+/// prerelease suffix and ignored build metadata.
+///
+/// One to three numeric core components are accepted (`1`, `1.2`, `1.2.3`);
+/// missing components default to zero.
+fn parse_version(input: &str) -> Option<Version<'_>> {
+    let trimmed = input.trim();
+    let trimmed = trimmed.strip_prefix('v').unwrap_or(trimmed);
+    let without_build = trimmed.split('+').next().unwrap_or(trimmed);
+    let (core, prerelease) = match without_build.split_once('-') {
+        Some((core, prerelease)) => (core, Some(prerelease)),
+        None => (without_build, None),
+    };
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.is_empty() || parts.len() > 3 {
+        return None;
+    }
+    let mut numbers = [0_u64; 3];
+    for (index, part) in parts.iter().enumerate() {
+        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        numbers[index] = part.parse().ok()?;
+    }
+    let prerelease = match prerelease {
+        None => Vec::new(),
+        Some(text) => {
+            let identifiers: Vec<&str> = text.split('.').collect();
+            if identifiers.iter().any(|identifier| identifier.is_empty()) {
+                return None;
+            }
+            identifiers
+        }
+    };
+    Some(Version {
+        core: numbers,
+        prerelease,
+    })
 }
 
 /// Labels shown on the About page, supplied by `app.rs` from i18n.
@@ -471,17 +546,48 @@ mod tests {
     }
 
     #[test]
-    fn versions_compare_numerically_and_by_string_fallback() {
+    fn versions_compare_by_semver_precedence() {
         assert!(is_newer("0.2.0", "0.1.0"));
         assert!(is_newer("1.0.0", "0.9.9"));
         assert!(is_newer("0.1.1", "0.1.0"));
         assert!(is_newer("v0.2.0", "0.1.0"));
         assert!(is_newer("1.0", "0.9.9"));
+        assert!(is_newer(" 0.2.0 ", "0.1.0"));
         assert!(!is_newer("0.1.0", "0.1.0"));
         assert!(!is_newer("0.1.0", "0.2.0"));
         assert!(!is_newer("0.1.0", "0.1"));
-        assert!(is_newer("nightly", "stable"));
+        assert!(!is_newer("1.0.0+build.5", "1.0.0"));
+        assert!(!is_newer("1.0.0", "1.0.0+build.5"));
+    }
+
+    #[test]
+    fn prerelease_versions_never_masquerade_as_newer() {
+        // A prerelease sorts before its own release.
+        assert!(!is_newer("0.2.0-alpha", "0.2.0"));
+        assert!(!is_newer("0.1.0-alpha", "0.2.0"));
+        assert!(is_newer("0.2.0", "0.2.0-alpha"));
+        assert!(is_newer("0.2.0-alpha.2", "0.2.0-alpha.1"));
+        assert!(!is_newer("0.2.0-alpha.1", "0.2.0-alpha.2"));
+        // Numeric identifiers sort before alphanumeric ones.
+        assert!(is_newer("1.0.0-alpha.beta", "1.0.0-alpha.1"));
+        assert!(!is_newer("1.0.0-alpha.1", "1.0.0-alpha.beta"));
+        // Prefix ordering: alpha < beta < rc.
+        assert!(is_newer("1.0.0-beta", "1.0.0-alpha"));
+        assert!(is_newer("1.0.0-rc.1", "1.0.0-beta.11"));
+        assert!(!is_newer("1.0.0-beta", "1.0.0-rc.1"));
+    }
+
+    #[test]
+    fn unparsable_versions_never_report_an_update() {
+        assert!(!is_newer("nightly", "stable"));
         assert!(!is_newer("stable", "stable"));
+        assert!(!is_newer("0.2.0", "not-a-version"));
+        assert!(!is_newer("not-a-version", "0.2.0"));
+        assert!(!is_newer("0.2.0", ""));
+        assert!(!is_newer("", "0.2.0"));
+        assert!(!is_newer("1.2.3.4", "1.2.3"));
+        assert!(!is_newer("1.2.3-", "1.2.2"));
+        assert!(!is_newer("1.2.3-alpha..1", "1.2.2"));
     }
 
     #[test]

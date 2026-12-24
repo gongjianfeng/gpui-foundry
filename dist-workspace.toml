@@ -43,7 +43,12 @@ create-release = false
 # Tags/releases made by release-please with GITHUB_TOKEN do not trigger
 # tag-push workflows, so release-please.yml dispatches this workflow instead.
 dispatch-releases = true
-# Match the Rust version pinned in mise.toml (builds run outside mise).
+# Releases are dispatched by release-please or workflow_dispatch, never from a
+# pull request. Without this, dist emits an `on: pull_request` trigger in the
+# template repository too (whose root is not buildable) and runs `dist plan`.
+pr-run-mode = "skip"
+# Match the Rust version pinned in mise.toml (builds run outside mise, through
+# rustup). This value is derived: templates-check asserts it equals mise.toml.
 rust-toolchain-version = "1.100.1"
 
 # Linux system packages needed to build gpui-kit (same set as ci.yml).

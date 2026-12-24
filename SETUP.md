@@ -53,7 +53,8 @@ minutes; later builds are incremental.
 ```sh
 mise run quick    # fmt --check, clippy -D warnings, nextest
 mise run check    # quick + taplo fmt --check, typos, cargo build --locked{% if preset != "minimal" %},
-                  # plus cargo machete, cargo deny check, gitleaks and lefthook validate{% endif %}
+                  # plus cargo machete, cargo deny check, gitleaks and lefthook validate{% endif %}{% if preset == "full" %},
+                  # plus dist generate --check{% endif %}
 ```
 
 CI runs the same commands through `jdx/mise-action`; passing `mise run check`
@@ -61,8 +62,10 @@ locally is the same gate as a pull request.
 {% if preset != "minimal" %}
 The standard toolchain adds `deny.toml` (cargo-deny: permissive licenses,
 yanked crates and non-crates.io sources denied), `.gitleaks.toml` (default
-secret rules, skipping `target/` and `.git/`), `lefthook.yml` and
-`.cargo/config.toml` (local `sccache`; `mise install` provides the binary).
+secret rules, skipping `target/` and `.git/`), `lefthook.yml` and local
+`sccache`: `mise.toml`'s `[env]` table sets `RUSTC_WRAPPER = "sccache"` for
+`mise run` and `mise exec` (both local gates and CI), while the cargo-dist
+release workflow does not go through mise and builds without the wrapper.
 The commit-msg hook runs `tools/check-commit-msg.sh`, which accepts
 Conventional Commits subjects such as `feat(palette): add command palette`.
 {% endif %}
@@ -213,7 +216,11 @@ the three presets.
 `version (commit)` on the About page), and ships the release pipeline
 (`release-please.yml`, `release.yml` generated from `dist-workspace.toml`, and
 the `macos-15` `.app` zip workflow). `mise run check` also runs
-`dist generate --check`. See [README.md](README.md#releasing).
+`dist generate --check`. `pr-run-mode = "skip"` keeps the generated
+`release.yml` off pull requests (releases are dispatched by release-please or
+`workflow_dispatch`), and `dist-workspace.toml`'s `rust-toolchain-version` is a
+derived copy of `mise.toml`'s `rust` pin checked by the template self-check.
+See [README.md](README.md#releasing).
 {% endif %}
 
 ## Troubleshooting

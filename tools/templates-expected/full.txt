@@ -3,7 +3,6 @@
 # release-please, cargo-dist, macOS .app). They are listed in
 # `[conditional.'preset != "full"'] ignore` in cargo-generate.toml.
 # One relative path per line; keep sorted (`LC_ALL=C sort`).
-.cargo/config.toml
 .config/nextest.toml
 .github/renovate.json
 .github/workflows/ci.yml
@@ -20,6 +19,8 @@ CLAUDE.md
 CONTRIBUTING.md
 Cargo.lock
 Cargo.toml
+LICENSE-APACHE
+LICENSE-MIT
 README.md
 SECURITY.md
 SETUP.md
@@ -47,7 +48,6 @@ crates/app/src/palette.rs
 crates/app/src/settings.rs
 crates/app/src/theme.rs
 crates/app/tests/common/mod.rs
-crates/app/tests/full.rs
 crates/app/tests/it.rs
 crates/app/tests/screens.rs
 crates/app/tests/screens/approved.rs

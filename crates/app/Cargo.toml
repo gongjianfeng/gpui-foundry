@@ -50,9 +50,3 @@ path = "tests/it.rs"
 [[test]]
 name = "screens"
 path = "tests/screens.rs"
-{% if preset == "full" -%}
-# Release-pipeline checks: BUILD_COMMIT injection and release config presence.
-[[test]]
-name = "full"
-path = "tests/full.rs"
-{% endif -%}

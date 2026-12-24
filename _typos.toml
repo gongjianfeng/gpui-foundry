@@ -1,5 +1,6 @@
 [files]
-extend-exclude = ["Cargo.lock", "target"]
+# License texts are canonical and not ours to reword.
+extend-exclude = ["Cargo.lock", "target", "LICENSE-APACHE", "LICENSE-MIT"]
 
 [default.extend-words]
 # Domain and tool names that are spelled intentionally.

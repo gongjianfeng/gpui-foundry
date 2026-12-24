@@ -20,6 +20,15 @@ sccache = "0.21.0"
 cargo-dist = "0.34.0"
 "github:EmbarkStudios/cargo-about" = "0.9.3"
 #{% endif %}
+
+[env]
+#{% if preset != "minimal" %}
+# Standard/full wrap rustc with sccache (`mise install` provides it). This
+# lives in mise's [env] instead of `.cargo/config.toml` so the dist-generated
+# release workflow, which does not run through mise, builds without a wrapper.
+RUSTC_WRAPPER = "sccache"
+#{% endif %}
+
 [tasks.app]
 description = "Run the desktop application window"
 run = "cargo run -p {{project-name}}-app"

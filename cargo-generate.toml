@@ -53,7 +53,6 @@ ignore = [
   ".github/workflows/release.yml",
   ".release-please-manifest.json",
   "crates/app/build.rs",
-  "crates/app/tests/full.rs",
   "dist-workspace.toml",
   "release-please-config.json",
   "tools/bundle/macos-release.sh",
@@ -63,7 +62,6 @@ ignore = [
 # Standard-only files: dropped when preset == "minimal".
 [conditional.'preset == "minimal"']
 ignore = [
-  ".cargo/config.toml",
   ".github/workflows/screens-update.yml",
   ".gitleaks.toml",
   "crates/app/src/about.rs",
