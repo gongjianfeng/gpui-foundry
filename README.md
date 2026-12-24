@@ -28,8 +28,12 @@ sudo apt-get install -y --no-install-recommends \
   build-essential cmake pkg-config clang \
   libfontconfig-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev \
   libwayland-dev libvulkan-dev libvulkan1 vulkan-validationlayers \
-  libssl-dev libzstd-dev libasound2-dev libwebkit2gtk-4.1-dev
+  libssl-dev libzstd-dev libasound2-dev libwebkit2gtk-4.1-dev \
+  mesa-vulkan-drivers fonts-dejavu-core fonts-noto-cjk
 ```
+
+`mesa-vulkan-drivers` provides the lavapipe software renderer and the fonts
+keep offscreen screenshots stable; no display server or Xvfb is needed.
 
 See [SETUP.md](SETUP.md) for details, and [CONTRIBUTING.md](CONTRIBUTING.md)
 before sending changes.
@@ -41,6 +45,7 @@ before sending changes.
 | `mise run app` | Run the desktop application. |
 | `mise run quick` | Fast gate: `cargo fmt --check`, clippy `-D warnings`, nextest. |
 | `mise run check` | Full gate, identical to CI: fmt, taplo, typos, clippy, nextest, build. |
+| `mise run screens` | Render notes light/dark PNG files offscreen in a Linux container (needs Docker, native arch). |
 | `APP_DATA_DIR=/tmp/notes mise run app` | Run against a disposable data directory. |
 
 Notes and settings live in the per-user data directory
@@ -54,12 +59,22 @@ crates/
   core/   # no GPUI: domain model, reversible Edit, atomic fsio, paths, notes JSON store
   app/    # gpui-kit window: lib + thin main; actions, app, theme, settings, notes, error_page, assets
 docs/     # ADRs, architecture, GPUI lessons, upgrade guide
-tools/    # rename.sh (one-time project rename)
+tools/    # rename.sh; screens.sh + screens/Dockerfile (Linux screenshot container)
 ```
 
-Every crate has one integration test binary (`tests/it.rs`, `autotests = false`).
-The app's tests run on GPUI's `TestPlatform` (no display server or GPU) and
+Every crate has one integration test binary (`tests/it.rs`, `autotests = false`);
+the app adds a second binary, `tests/screens.rs`, for offscreen screenshots. The
+app's `it` tests run on GPUI's `TestPlatform` (no display server or GPU) and
 cover window interactions, persistence and the error page.
+
+The `screens` target renders the notes window in light and dark through
+`HeadlessAppContext` + `current_headless_renderer()` (Mesa lavapipe in the
+container), asserts the image is not blank, and writes `target/screens/notes.png`
+and `target/screens/notes-dark.png`. On macOS it prints a skip reason and
+passes; `mise run screens` runs it in the Linux container, the same script and
+image as CI's `screens-linux` job. `minimal` is a smoke check; standard/full
+add approved-baseline comparison, approved by hand with
+`mise run screens -- update`.
 
 ## Rename
 

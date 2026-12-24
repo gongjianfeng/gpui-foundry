@@ -80,3 +80,48 @@ assets when an asset is actually read.
 - `InputState::set_value` clears undo history and does **not** emit
   `InputEvent::Change`, which is what keeps programmatic sync from looping
   back into change handlers.
+
+## Offscreen screenshots and the Linux container
+
+- **macOS cannot render on a test thread.** `MacPlatform::new` asserts it runs
+  on the main thread (zed #67713), even with `headless = true`;
+  `--test-threads=1` does not help because ordinary tests still run on a
+  worker thread. The `screens` target therefore prints a skip reason and passes
+  on macOS; real renders happen in the Linux container (`mise run screens`).
+- **No Xvfb or display server.** `HeadlessAppContext` +
+  `current_headless_renderer()` draws to an offscreen texture. On Linux the
+  renderer is Mesa lavapipe (`mesa-vulkan-drivers`); without it the probe
+  returns `Ok(None)`. `VK_DRIVER_FILES` is only needed for real X11 windows on
+  old Mesa, not here.
+- **A missing renderer must not turn CI green.** Without `CI`, the test prints
+  what to install and skips; with `CI` set (the container sets `CI=1`, GitHub
+  Actions sets it too) it asserts. Reproduce the failure on any machine with
+  `CI=1 SCREENS_SIMULATE_NO_RENDERER=1 cargo nextest run -p <app> --test screens`.
+- **Render the real window setup.** The screens test calls
+  `app::window_options()` and only flips `focus`/`show` off, seeds
+  `settings.json` so `AppView::new` applies the light/dark palette, and
+  registers `AppAssets`. A hand-built copy of the window would drift from the
+  app.
+- **Wait 8 frames (`SETTLE`).** `run_until_parked()` plus `render_frame` in a
+  loop, then capture. Screens that load images need extra care: GPUI's image
+  atlas packs in draw order (zed #67729), so wait until image loads stop
+  starting before capturing.
+- **Keep screenshot output out of `CARGO_TARGET_DIR`.** `tools/screens.sh`
+  points `CARGO_TARGET_DIR` at `<repo>/target/linux-<arch>` for build cache;
+  the test derives the repo root from `CARGO_MANIFEST_DIR` and writes
+  `target/screens/` so CI can upload it.
+- **Root container, host files.** The container runs as root;
+  `tools/screens.sh` installs an `EXIT` trap that chowns `target/screens`, the
+  build cache and the baselines directory back to the host uid/gid, even when
+  the test fails.
+- **Never `--platform` emulate.** Build and run the container on the host
+  architecture (native arm64 on Apple silicon); emulation is many times slower
+  and produces different pixels.
+- **Pin the fonts in the image.** Approved screenshots are only comparable on
+  the same renderer *and* fonts; the image installs `fonts-dejavu-core` and
+  `fonts-noto-cjk`. Local runs outside the container may render differently —
+  never use them to approve baselines.
+- **`HeadlessAppContext` is gpui 0.3.0 API.** Upstream gpui main replaced it
+  with `TestAppContext::builder()...open_headless_window()`; when gpui-kit
+  upgrades, migrate the capture helper in `tests/screens.rs` and re-approve
+  baselines.

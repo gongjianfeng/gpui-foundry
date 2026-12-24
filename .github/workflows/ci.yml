@@ -80,11 +80,14 @@ jobs:
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
+          # mesa-vulkan-drivers (lavapipe) and fonts let the `screens` target
+          # render when `cargo nextest run --workspace` sees CI=true.
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake pkg-config clang \
             libfontconfig-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev \
             libwayland-dev libvulkan-dev libvulkan1 vulkan-validationlayers \
-            libssl-dev libzstd-dev libasound2-dev libwebkit2gtk-4.1-dev
+            libssl-dev libzstd-dev libasound2-dev libwebkit2gtk-4.1-dev \
+            mesa-vulkan-drivers fonts-dejavu-core fonts-noto-cjk
       - name: Test
         run: mise exec -- cargo nextest run --workspace --locked
       - name: Build
@@ -106,3 +109,23 @@ jobs:
         run: mise exec -- cargo build --workspace --locked
       - name: Test
         run: mise exec -- cargo nextest run --workspace --locked
+
+  screens-linux:
+    name: screens-linux
+    needs: preflight
+    if: needs.preflight.outputs.generated == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Same script and image as `mise run screens` locally, so approved
+      # baselines and CI compare on the same renderer and fonts.
+      - name: Render screenshots in the Linux container
+        run: ./tools/screens.sh
+      - name: Upload screenshots and diffs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screens
+          path: target/screens/
+          if-no-files-found: warn

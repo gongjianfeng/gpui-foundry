@@ -24,6 +24,8 @@ serde_json = { workspace = true }
 [dev-dependencies]
 # Enable the GPUI test harness only for tests; production builds stay lean.
 gpui-kit = { version = "=1.1.0", features = ["test-support"] }
+# PNG encoding/decoding for the offscreen screenshot smoke test.
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
 
 [lints]
 workspace = true
@@ -31,3 +33,10 @@ workspace = true
 [[test]]
 name = "it"
 path = "tests/it.rs"
+
+# Offscreen screenshot smoke: starts a real headless renderer on Linux and
+# prints a skip reason on macOS. Kept apart from `it` so interaction tests never
+# touch a real platform.
+[[test]]
+name = "screens"
+path = "tests/screens.rs"

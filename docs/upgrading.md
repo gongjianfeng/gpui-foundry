@@ -31,7 +31,9 @@ toolchain. Read this before bumping versions.
    untouched unless a domain API changed.
 5. Run `mise run app` and click through: create a note, edit title and body,
    switch theme, delete a note, restart and confirm persistence.
-6. Write down every API break or workaround in `docs/lessons.md`, and update
+6. Run `mise run screens` (needs Docker) and inspect any changed PNG files; a
+   renderer or text-shaping change shows up here even when tests pass.
+7. Write down every API break or workaround in `docs/lessons.md`, and update
    this file's checklist below if the shape repeats.
 
 ### Historical checklist: 0.11 → 1.1
@@ -48,6 +50,11 @@ toolchain. Read this before bumping versions.
   second `Theme::update` call (see `crates/app/src/theme.rs`).
 - `gpui-kit/test-support` in `[dev-dependencies]` is enough for
   `#[gpui_kit::test]`, `TestPlatform`, `TestWindow` and `VisualTestContext`.
+- Offscreen screenshots use `HeadlessAppContext` +
+  `gpui_kit::platform::current_headless_renderer()` (gpui 0.3.0). Upstream gpui
+  main replaces `HeadlessAppContext` with
+  `TestAppContext::builder()...open_headless_window()`; migrate the capture
+  helper in `crates/app/tests/screens.rs` if that lands in a gpui-kit release.
 
 ## Upgrading the template itself
 

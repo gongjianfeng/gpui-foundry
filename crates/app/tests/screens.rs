@@ -1,0 +1,298 @@
+//! Offscreen screenshot smoke test for the notes window.
+//!
+//! This is a separate test binary (`[[test]] name = "screens"`) because it
+//! starts a real headless renderer, unlike `tests/it.rs`, which runs on GPUI's
+//! `TestPlatform` only. On Linux it renders the notes window in light and dark
+//! through `HeadlessAppContext` + `current_headless_renderer()` (Mesa lavapipe
+//! inside `tools/screens/`) and writes `target/screens/notes.png` and
+//! `target/screens/notes-dark.png`.
+//!
+//! macOS always skips: the real Mac platform can only be created on the main
+//! thread (zed #67713) and tests run on worker threads. A missing renderer
+//! skips locally, but fails when `CI` is set so CI cannot go green without
+//! rendering. `minimal` only smoke-renders (non-blank image); standard/full
+//! compare against approved baselines.
+
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use std::{
+    collections::HashSet,
+    env,
+    future::Future as _,
+    path::{Path, PathBuf},
+    pin::pin,
+    sync::Arc,
+    task::{Context as TaskContext, Poll, Waker},
+};
+
+use app::{
+    actions,
+    app::{AppView, WINDOW_TITLE, window_options},
+    assets::AppAssets,
+    settings::{Settings, ThemePreference},
+};
+use app_core::{
+    domain::{Note, NoteId, NotesDocument},
+    notes::NotesStore,
+    paths::AppPaths,
+};
+use common::TempDir;
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, AssetSource, HeadlessAppContext, Task,
+    platform::{current_headless_renderer, current_platform},
+    test::TestWindowExt as _,
+};
+use image::{GenericImageView as _, RgbaImage};
+
+/// Frames rendered before a screenshot so late layout, fonts and assets land.
+const SETTLE: usize = 8;
+
+/// Test-only hook: set to `1` to behave as if no headless renderer exists,
+/// which exercises the CI guard on machines that do have a renderer.
+const SIMULATE_NO_RENDERER: &str = "SCREENS_SIMULATE_NO_RENDERER";
+
+/// One screen: its output name and the data it shows.
+struct Screen {
+    name: &'static str,
+    seed: fn(&AppPaths),
+}
+
+/// Screens captured in light and dark. Keep this list small: `minimal` is a
+/// smoke check; standard/full add representative screens (ticket 14).
+const SCREENS: &[Screen] = &[Screen {
+    name: "notes",
+    seed: seed_notes,
+}];
+
+#[test]
+fn renders_notes_window_in_light_and_dark() {
+    if let Err(reason) = platform_gate() {
+        println!("screens: skipped: {reason}");
+        return;
+    }
+    render_all_screens();
+}
+
+#[test]
+fn missing_renderer_skips_locally_but_fails_in_ci() {
+    assert!(renderer_skip_reason(true, true).is_none());
+    assert!(renderer_skip_reason(true, false).is_none());
+    assert!(renderer_skip_reason(false, false).is_some());
+    let panicked = std::panic::catch_unwind(|| renderer_skip_reason(false, true)).is_err();
+    assert!(panicked, "CI must fail when the renderer is missing");
+}
+
+/// Returns `Ok(())` when this platform can render, or the reason to skip.
+fn platform_gate() -> Result<(), String> {
+    if simulates_no_renderer() {
+        return renderer_skip_reason(false, ci_set())
+            .map_or(Ok(()), |reason| Err(format!("{reason} (simulated)")));
+    }
+    if cfg!(target_os = "macos") {
+        return Err(
+            "macOS: GPUI's Mac platform can only be created on the main thread; \
+             run `mise run screens` in the Linux container"
+                .to_owned(),
+        );
+    }
+    match current_headless_renderer() {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => renderer_skip_reason(false, ci_set()).map_or(Ok(()), Err),
+        Err(error) => {
+            assert!(
+                !ci_set(),
+                "CI is set but the headless GPU renderer failed to start: {error}"
+            );
+            Err(format!("headless GPU renderer failed to start: {error}"))
+        }
+    }
+}
+
+fn renderer_skip_reason(available: bool, ci: bool) -> Option<String> {
+    if available {
+        return None;
+    }
+    assert!(
+        !ci,
+        "CI is set but no headless GPU renderer is available; install \
+         mesa-vulkan-drivers or run `mise run screens` in the Linux container"
+    );
+    Some(
+        "no headless GPU renderer (install mesa-vulkan-drivers or run `mise run screens`)"
+            .to_owned(),
+    )
+}
+
+fn ci_set() -> bool {
+    env::var_os("CI").is_some()
+}
+
+fn simulates_no_renderer() -> bool {
+    env::var_os(SIMULATE_NO_RENDERER).is_some()
+}
+
+fn render_all_screens() {
+    for screen in SCREENS {
+        let light_name = format!("{}.png", screen.name);
+        let dark_name = format!("{}-dark.png", screen.name);
+        let light = save_and_check(screen, false, &light_name);
+        let dark = save_and_check(screen, true, &dark_name);
+        assert_ne!(
+            light.as_raw(),
+            dark.as_raw(),
+            "screen `{}`: light and dark screenshots must differ",
+            screen.name
+        );
+    }
+}
+
+fn save_and_check(screen: &Screen, dark: bool, file_name: &str) -> RgbaImage {
+    let captured = capture(screen, dark);
+    let (width, height) = captured.dimensions();
+    assert!(
+        width > 0 && height > 0,
+        "{file_name}: screenshot must not be empty"
+    );
+    let colors = distinct_colors(&captured);
+    assert!(
+        colors > 2,
+        "{file_name}: screenshot looks blank ({colors} distinct color(s))"
+    );
+    // `minimal` stops at the smoke assertions; standard/full compare the
+    // captured image against approved baselines here (ticket 14).
+    let path = save_png(file_name, &captured);
+    let decoded = image::open(&path).expect("saved screenshot opens as an image");
+    assert_eq!(
+        decoded.dimensions(),
+        (width, height),
+        "{file_name}: saved PNG dimensions"
+    );
+    println!(
+        "screens: wrote {} ({width}x{height}, {colors} colors)",
+        path.display()
+    );
+    captured
+}
+
+/// Seeds the notes file shown in the screenshot.
+fn seed_notes(paths: &AppPaths) {
+    let document = NotesDocument::with_notes(vec![
+        Note::new(
+            NoteId::new(1),
+            "Welcome",
+            "A small notes app built with gpui-kit. Edit me, or create a new note.",
+            1_700_000_000,
+        ),
+        Note::new(
+            NoteId::new(2),
+            "Groceries",
+            "Milk, eggs, bread",
+            1_700_000_100,
+        ),
+    ]);
+    NotesStore::new(paths.notes_file())
+        .save(&document)
+        .expect("seed notes.json");
+}
+
+/// Writes the theme preference so `AppView::new` applies the requested palette.
+fn seed_settings(paths: &AppPaths, dark: bool) {
+    let mut settings = Settings::empty(paths.settings_file());
+    let preference = if dark {
+        ThemePreference::Dark
+    } else {
+        ThemePreference::Light
+    };
+    settings.set_theme(preference);
+    settings.save().expect("seed settings.json");
+}
+
+/// Opens the real main window offscreen and returns one settled frame.
+fn capture(screen: &Screen, dark: bool) -> RgbaImage {
+    let dir = TempDir::new(if dark {
+        "screens-dark"
+    } else {
+        "screens-light"
+    });
+    let paths = AppPaths::from_root(dir.path());
+    (screen.seed)(&paths);
+    seed_settings(&paths, dark);
+
+    let assets: Arc<dyn AssetSource> = Arc::new(AppAssets);
+    let mut cx = HeadlessAppContext::with_platform(
+        current_platform(true).text_system(),
+        assets,
+        current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        actions::register(cx, WINDOW_TITLE);
+    });
+
+    let opening = cx.update(|cx| {
+        let mut options = window_options();
+        options.focus = false;
+        options.show = false;
+        gpui_kit::open_window(options, cx, |window, cx| {
+            cx.new(|cx| AppView::new(window, cx, paths))
+        })
+    });
+    cx.run_until_parked();
+    let (handle, _view) = ready(opening).expect("open_window failed");
+
+    settle(&mut cx, handle);
+    cx.capture_screenshot(handle)
+        .expect("capture_screenshot failed")
+}
+
+fn settle(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
+    for _ in 0..SETTLE {
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .expect("render_frame failed");
+    }
+    cx.run_until_parked();
+}
+
+fn ready<T: 'static>(task: Task<T>) -> T {
+    let mut task = pin!(task);
+    match task
+        .as_mut()
+        .poll(&mut TaskContext::from_waker(Waker::noop()))
+    {
+        Poll::Ready(output) => output,
+        Poll::Pending => panic!("task not ready after run_until_parked"),
+    }
+}
+
+fn distinct_colors(image: &RgbaImage) -> usize {
+    image
+        .pixels()
+        .map(|pixel| pixel.0)
+        .collect::<HashSet<_>>()
+        .len()
+}
+
+/// PNG output directory: always `<repo>/target/screens`.
+///
+/// Deliberately not `CARGO_TARGET_DIR`: `tools/screens.sh` points that at a
+/// container build directory, and the PNG files must stay in the mounted
+/// project so CI can upload them.
+fn screens_dir() -> PathBuf {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .ancestors()
+        .nth(2)
+        .expect("crates/app lives two levels under the repository root");
+    repo_root.join("target/screens")
+}
+
+fn save_png(file_name: &str, image: &RgbaImage) -> PathBuf {
+    let dir = screens_dir();
+    std::fs::create_dir_all(&dir).expect("create target/screens");
+    let path = dir.join(file_name);
+    image.save(&path).expect("save PNG");
+    path
+}

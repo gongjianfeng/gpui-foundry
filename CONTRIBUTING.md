@@ -10,10 +10,13 @@ it lists the house rules, module conventions and common commands.
 2. Create a branch and make a focused change.
 3. Add or update tests at the public seam:
    - core behavior in `crates/core/tests/it.rs` (plus module unit tests),
-   - UI behavior in `crates/app/tests/it.rs` with `#[gpui_kit::test]`.
+   - UI behavior in `crates/app/tests/it.rs` with `#[gpui_kit::test]`,
+   - offscreen screenshots in `crates/app/tests/screens.rs`; run them with
+     `mise run screens` (needs Docker; they skip on macOS nextest).
 4. Run `mise run quick` while iterating and `mise run check` before pushing.
    CI (`.github/workflows/ci.yml`) runs the same checks on push to `main`, on
-   pull requests and on manual dispatch.
+   pull requests and on manual dispatch; its `screens-linux` job runs
+   `./tools/screens.sh`, the same script as `mise run screens`.
 5. Use [Conventional Commits](https://www.conventionalcommits.org/) messages
    (`feat:`, `fix:`, `docs:`, `chore:`, ...).
 
@@ -30,11 +33,17 @@ it lists the house rules, module conventions and common commands.
   the same change. Do not add git fork patches; see `docs/upgrading.md`.
 - Architectural decisions get an ADR in `docs/adr/`; GPUI pitfalls and their
   workarounds go into `docs/lessons.md`.
+- Changes that affect the notes window should be checked with
+  `mise run screens` (Docker, native architecture). `minimal` is a smoke
+  render; standard/full compare against approved PNG files, and new baselines
+  are approved with `mise run screens -- update` and reviewed by hand before
+  they are committed.
 
 ## Repository hygiene
 
-- Do not commit `target/`, generated screenshots, local data directories or
-  `mise.local.toml`.
+- Do not commit `target/` (including `target/screens/` renders), local data
+  directories or `mise.local.toml`. Approved baselines, when your preset has
+  them, live under `crates/app/tests/screens/linux/`.
 - Secrets never belong in the repository; `SECURITY.md` explains reporting.
 
 ## Template maintenance

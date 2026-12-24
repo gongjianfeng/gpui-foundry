@@ -13,6 +13,10 @@ taplo = "0.10.0"
 description = "Run the desktop application window"
 run = "cargo run -p {{project-name}}-app"
 
+[tasks.screens]
+description = "Render screenshots in a Linux container (needs Docker, native arch; pass `update` to approve baselines)"
+run = "tools/screens.sh"
+
 [tasks.check]
 description = "Full quality gate; mirrors the CI jobs"
 run = [
