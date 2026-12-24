@@ -68,16 +68,17 @@ jobs:
           mise exec -- taplo fmt --check
           cargo-generate.toml _typos.toml clippy.toml .taplo.toml
           .config/nextest.toml mise.toml deny.toml .gitleaks.toml
-          .cargo/config.toml dist-workspace.toml
+          dist-workspace.toml
       - name: Template release config parses
         run: |
           python3 -m json.tool release-please-config.json >/dev/null
           python3 -m json.tool .release-please-manifest.json >/dev/null
-      - name: Generated presets static checks (file tree, fmt, taplo, typos, gates)
-        run: |
-          mise run templates-check -- minimal --static
-          mise run templates-check -- standard --static
-          mise run templates-check -- full --static
+      - name: Generated presets static checks (file tree chain, fmt, taplo, typos, gates)
+        # All three presets in one run: this also executes the
+        # minimal ⊂ standard ⊂ full generated-tree chain assertions at the end
+        # of tools/templates-check.sh. The full-gate per-preset checks stay in
+        # test-linux, test-macos and templates-matrix.
+        run: mise run templates-check -- --static
 
   test-linux:
     name: test-linux
@@ -100,15 +101,15 @@ jobs:
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
-          # mesa-vulkan-drivers (lavapipe) and fonts let the generated
-          # project's `screens` target render under `cargo nextest run
-          # --workspace` when CI=true; templates-check runs that gate.
+          # Build dependencies only. The generated `screens` target is excluded
+          # from this job (`-E 'not binary(screens)'`), so Mesa/lavapipe and
+          # the screenshot fonts are not needed here; the screens-linux jobs
+          # render inside tools/screens/Dockerfile instead.
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake pkg-config clang \
             libfontconfig-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev \
             libwayland-dev libvulkan-dev libvulkan1 vulkan-validationlayers \
-            libssl-dev libzstd-dev libasound2-dev libwebkit2gtk-4.1-dev \
-            mesa-vulkan-drivers fonts-dejavu-core fonts-noto-cjk
+            libssl-dev libzstd-dev libasound2-dev libwebkit2gtk-4.1-dev
       - name: Install cargo-generate
         run: |
           mise exec -- cargo install cargo-generate --locked --version 0.26.1
@@ -166,15 +167,14 @@ jobs:
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
-          # mesa-vulkan-drivers (lavapipe) and fonts let the generated
-          # project's `screens` target render under `cargo nextest run
-          # --workspace` when CI=true; templates-check runs that gate.
+          # Build dependencies only: tests exclude the `screens` binary, and
+          # the screens-linux job renders in tools/screens/Dockerfile (which
+          # installs Mesa/lavapipe and the pinned fonts itself).
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake pkg-config clang \
             libfontconfig-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev \
             libwayland-dev libvulkan-dev libvulkan1 vulkan-validationlayers \
-            libssl-dev libzstd-dev libasound2-dev libwebkit2gtk-4.1-dev \
-            mesa-vulkan-drivers fonts-dejavu-core fonts-noto-cjk
+            libssl-dev libzstd-dev libasound2-dev libwebkit2gtk-4.1-dev
       - name: Install cargo-generate
         run: |
           mise exec -- cargo install cargo-generate --locked --version 0.26.1

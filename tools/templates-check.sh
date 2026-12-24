@@ -316,6 +316,14 @@ for preset in "${PRESETS[@]}"; do
     else
       fail "full: mise.toml includes cargo-dist and cargo-about"
     fi
+    mise_rust="$(sed -nE 's/^rust = "([^"]+)"$/\1/p' "$dir/mise.toml" | head -n 1)"
+    dist_rust="$(sed -nE 's/^rust-toolchain-version = "([^"]+)"$/\1/p' "$dir/dist-workspace.toml" | head -n 1)"
+    if [ -n "$mise_rust" ]; then
+      check_eq "$dist_rust" "$mise_rust" \
+        "full: dist-workspace.toml rust version matches mise.toml ($mise_rust)"
+    else
+      fail "full: mise.toml pins a rust version"
+    fi
   else
     if grep -qE 'cargo-dist|cargo-about' "$dir/mise.toml"; then
       fail "$preset: mise.toml excludes full release tools"
@@ -328,7 +336,7 @@ for preset in "${PRESETS[@]}"; do
     "fmt|cargo fmt --all -- --check"
     "taplo|taplo fmt --check"
     "typos|typos"
-    "shell|for f in tools/*.sh; do bash -n \"\$f\" || exit 1; done"
+    "shell|find tools -type f -name '*.sh' -print0 | xargs -0 -n1 bash -n"
     "renovate|python3 -m json.tool .github/renovate.json > /dev/null"
   )
   if [ "$preset" != "minimal" ]; then
@@ -386,6 +394,36 @@ if [ "${#PRESETS[@]}" -eq 3 ] && \
   missing_sf="$(comm -23 <(printf '%s\n' "$files_std") <(printf '%s\n' "$files_full") | sed '/^$/d')"
   check_eq "$missing_ms" "" "generated minimal ⊂ standard"
   check_eq "$missing_sf" "" "generated standard ⊂ full"
+fi
+
+# Rename regression: the full preset covers every rename rule (paths, socket,
+# release repository URL, manifests and lock file). Copy the generated project
+# so the checks above keep operating on the original tree.
+if printf '%s\n' "${PRESETS[@]}" | grep -qx full && [ -d "$WORK_DIR/demo-full" ]; then
+  echo
+  echo "== rename regression (full) =="
+  rename_dir="$WORK_DIR/demo-full-renamed"
+  rm -rf "$rename_dir"
+  cp -R "$WORK_DIR/demo-full" "$rename_dir"
+  if ( cd "$rename_dir" && bash tools/rename.sh renamed-demo ) >"$WORK_DIR/rename-full.log" 2>&1; then
+    pass "full: tools/rename.sh renamed the generated project"
+  else
+    fail "full: tools/rename.sh renamed the generated project"
+    tail -n 20 "$WORK_DIR/rename-full.log" >&2
+  fi
+  old_leftovers="$(grep -rIl --exclude-dir=target --exclude='*.png' 'demo-full' "$rename_dir" 2>/dev/null || true)"
+  if [ -z "$old_leftovers" ]; then
+    pass "full: rename leaves no old project name"
+  else
+    fail "full: rename leaves no old project name"
+    while IFS= read -r file; do note "old name in: ${file#"$rename_dir"/}"; done <<<"$old_leftovers"
+  fi
+  new_hits="$(grep -rIl --exclude-dir=target --exclude='*.png' 'renamed-demo' "$rename_dir" 2>/dev/null | wc -l | tr -d ' ')"
+  if [ "$new_hits" -gt 0 ]; then
+    pass "full: rename introduced the new project name ($new_hits files)"
+  else
+    fail "full: rename introduced the new project name"
+  fi
 fi
 
 printf '\nsummary: ok=%d FAIL=%d\n' "$PASS" "$FAIL"

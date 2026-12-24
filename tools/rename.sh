@@ -47,8 +47,10 @@ find "$root" \
     s/\Q$ENV{OLD}\E-(core|app)\b/$ENV{NEW}-$1/g;
     s/(Application Support\/)\Q$ENV{OLD}\E(?![\w-])/$1$ENV{NEW}/g;
     s/(XDG_DATA_HOME\/)\Q$ENV{OLD}\E(?![\w-])/$1$ENV{NEW}/g;
+    s/(XDG_RUNTIME_DIR\/)\Q$ENV{OLD}\E(?![\w-])/$1$ENV{NEW}/g;
     s/(\.local\/share\/)\Q$ENV{OLD}\E(?![\w-])/$1$ENV{NEW}/g;
     s/(%APPDATA%\\)\Q$ENV{OLD}\E(?![\w-])/$1$ENV{NEW}/g;
+    s/(https:\/\/github\.com\/OWNER\/)\Q$ENV{OLD}\E(?![\w-])/$1$ENV{NEW}/g;
     s/^# \Q$ENV{OLD}\E\b/# $ENV{NEW}/;
     s/^name = "\Q$ENV{OLD}\E"$/name = "$ENV{NEW}"/;
     s/(pub const APP_ID: &str = ")\Q$ENV{OLD}\E(";)/$1$ENV{NEW}$2/;
