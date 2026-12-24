@@ -803,7 +803,8 @@ impl AppView {
         self.open_keybindings(window, cx);
     }
 
-    fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the command palette with an empty query and focuses its input.
+    pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette.open(window, cx);
         cx.notify();
     }
@@ -816,7 +817,8 @@ impl AppView {
         }
     }
 
-    fn open_keybindings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows the keybindings settings page instead of the notes editor.
+    pub fn open_keybindings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keybindings_open = true;
         self.about_open = false;
         self.keybindings_status = None;

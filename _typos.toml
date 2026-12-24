@@ -6,3 +6,7 @@ extend-exclude = ["Cargo.lock", "target"]
 gpui = "gpui"
 gpui_kit = "gpui_kit"
 taplo = "taplo"
+
+[default.extend-identifiers]
+# `PNGs` is spelled intentionally; typos would split it into `PN` and `Gs`.
+"PNGs" = "PNGs"
