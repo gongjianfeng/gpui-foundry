@@ -11,6 +11,10 @@
 //!   bundled icons.
 //! - [`error_page`]: the fallback view shown when the notes file cannot load.
 {% if preset != "minimal" %}
+//! - [`about`]: About page metadata and opt-in, offline-by-default update
+//!   checks.
+//! - [`history`]: undo/redo stacks over the inverse core `Edit` operations.
+//! - [`i18n`]: interface languages and localized text.
 //! - [`keybindings`]: shortcut overrides persisted to `prefs.json`, plus the
 //!   keybindings settings page.
 //! - [`palette`]: the command palette over the global action registry.
@@ -24,6 +28,9 @@ pub mod app;
 pub mod assets;
 pub mod error_page;
 {% if preset != "minimal" %}
+pub mod about;
+pub mod history;
+pub mod i18n;
 pub mod keybindings;
 pub mod palette;
 {% endif %}

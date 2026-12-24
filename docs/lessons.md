@@ -80,6 +80,12 @@ assets when an asset is actually read.
 - `InputState::set_value` clears undo history and does **not** emit
   `InputEvent::Change`, which is what keeps programmatic sync from looping
   back into change handlers.
+- `window_texts(window)` only reports text that called `.test_text(...)` (or
+  came from a component that records its own text, such as `Button` or
+  `Command`). A plain `div().child("Notes")` is silently absent; wrap the text
+  element with `.test_text(text)` from `gpui_kit::base::TestTextExt`, or give
+  it an `.aria_label(...)` / control label and read `window.find(id).label()`.
+  Input placeholders are observable with `window.find(id).placeholder()`.
 
 ## Offscreen screenshots and the Linux container
 

@@ -9,7 +9,7 @@
 {% if preset != "minimal" %}
 use std::rc::Rc;
 
-use gpui_kit::KeystrokeEvent;
+use gpui_kit::{KeystrokeEvent, Menu};
 {% endif %}
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _,
@@ -17,6 +17,7 @@ use gpui_kit::component::{
     input::{Input, InputEditsEvent, InputState},
     Theme,
 };
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, Bounds, ClickEvent, Context, Entity, IntoElement, Render, Subscription,
@@ -32,9 +33,18 @@ use app_core::{
 
 use crate::actions::{self, DeleteNote, NewNote, Quit, ToggleTheme};
 {% if preset != "minimal" %}
-use crate::actions::{ClosePalette, OpenKeybindings, OpenPalette};
-use crate::keybindings::{self, BindingRow, Keybindings, KeybindingsPage};
-use crate::palette::{Palette, PaletteEntry};
+use crate::about::{
+    self, AboutInfo, AboutLabels, AboutPage, NoNetworkFetcher, UpdateFetcher, UpdateState,
+    UpdateStatus,
+};
+use crate::actions::{
+    CheckUpdates, ClosePalette, OpenAbout, OpenKeybindings, OpenPalette, Redo, ToggleLanguage,
+    Undo,
+};
+use crate::history::History;
+use crate::i18n::{self, Language, Text};
+use crate::keybindings::{self, BindingRow, Keybindings, KeybindingsLabels, KeybindingsPage};
+use crate::palette::{Palette, PaletteEntry, PaletteLabels};
 {% endif %}
 use crate::error_page::ErrorPage;
 use crate::notes::NotesModel;
@@ -110,6 +120,12 @@ pub struct AppView {
     _subscriptions: Vec<Subscription>,
     status: Option<String>,
     {% if preset != "minimal" %}
+    language: Language,
+    about_info: AboutInfo,
+    about_open: bool,
+    updates: UpdateState,
+    update_fetcher: Rc<dyn UpdateFetcher>,
+    history: History,
     keybindings: Keybindings,
     keybindings_open: bool,
     keybindings_status: Option<String>,
@@ -130,8 +146,20 @@ impl AppView {
         let system_dark = window_is_dark(window);
         theme::apply(cx, settings.theme().is_dark(system_dark));
 
-        let title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Title"));
-        let body_input = cx.new(|cx| InputState::new(window, cx).placeholder("Content"));
+        {% if preset != "minimal" %}
+        let language = settings
+            .get(i18n::SETTING_KEY)
+            .and_then(serde_json::Value::as_str)
+            .and_then(Language::parse)
+            .unwrap_or_default();
+        let title_placeholder = i18n::text(language, Text::TitlePlaceholder);
+        let body_placeholder = i18n::text(language, Text::BodyPlaceholder);
+        {% else %}
+        let title_placeholder = "Title";
+        let body_placeholder = "Content";
+        {% endif %}
+        let title_input = cx.new(|cx| InputState::new(window, cx).placeholder(title_placeholder));
+        let body_input = cx.new(|cx| InputState::new(window, cx).placeholder(body_placeholder));
         let subscriptions = vec![
             cx.subscribe(&title_input, Self::on_input_edits),
             cx.subscribe(&body_input, Self::on_input_edits),
@@ -161,6 +189,8 @@ impl AppView {
             &keybindings.overrides(),
         );
         let palette = Palette::new(window, cx);
+        let updates = UpdateState::from_setting(settings.get(about::SETTING_KEY));
+        let about_info = AboutInfo::bundled();
         {% endif %}
         let mut view = Self {
             paths,
@@ -172,6 +202,12 @@ impl AppView {
             _subscriptions: subscriptions,
             status: None,
             {% if preset != "minimal" %}
+            language,
+            about_info,
+            about_open: false,
+            updates,
+            update_fetcher: Rc::new(NoNetworkFetcher),
+            history: History::new(),
             keybindings,
             keybindings_open: false,
             keybindings_status: None,
@@ -181,6 +217,10 @@ impl AppView {
         };
         view.sync_inputs(window, cx);
         view.focus_handle.focus(window, cx);
+        {% if preset != "minimal" %}
+        let menus = view.localized_menus();
+        cx.set_menus(menus);
+        {% endif %}
         view
     }
 
@@ -231,24 +271,56 @@ impl AppView {
             ViewState::Error { .. } => return,
         };
         match result {
-            Ok(true) => self.status = None,
-            Ok(false) => {}
-            Err(error) => self.status = Some(format!("Could not save note: {error}")),
+            Ok(Some(inverse)) => {
+                {% if preset != "minimal" %}
+                self.history.record(inverse);
+                {% else %}
+                let _ = inverse;
+                {% endif %}
+                self.status = None;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                {% if preset != "minimal" %}
+                self.status = Some(i18n::with(
+                    self.language,
+                    Text::CouldNotSaveNote,
+                    &error.to_string(),
+                ));
+                {% else %}
+                self.status = Some(format!("Could not save note: {error}"));
+                {% endif %}
+            }
         }
         cx.notify();
     }
 
     fn create_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let result = match &mut self.state {
-            ViewState::Ready(model) => model.create("", "", now_unix()).map(|_| ()),
+            ViewState::Ready(model) => model.create("", "", now_unix()),
             ViewState::Error { .. } => return,
         };
         match result {
-            Ok(()) => {
+            Ok((_note, inverse)) => {
+                {% if preset != "minimal" %}
+                self.history.record(inverse);
+                {% else %}
+                let _ = inverse;
+                {% endif %}
                 self.status = None;
                 self.sync_inputs(window, cx);
             }
-            Err(error) => self.status = Some(format!("Could not create note: {error}")),
+            Err(error) => {
+                {% if preset != "minimal" %}
+                self.status = Some(i18n::with(
+                    self.language,
+                    Text::CouldNotCreateNote,
+                    &error.to_string(),
+                ));
+                {% else %}
+                self.status = Some(format!("Could not create note: {error}"));
+                {% endif %}
+            }
         }
         cx.notify();
     }
@@ -259,18 +331,260 @@ impl AppView {
             ViewState::Error { .. } => return,
         };
         match result {
+            Ok(Some(inverse)) => {
+                {% if preset != "minimal" %}
+                self.history.record(inverse);
+                {% else %}
+                let _ = inverse;
+                {% endif %}
+                self.status = None;
+                self.sync_inputs(window, cx);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                {% if preset != "minimal" %}
+                self.status = Some(i18n::with(
+                    self.language,
+                    Text::CouldNotDeleteNote,
+                    &error.to_string(),
+                ));
+                {% else %}
+                self.status = Some(format!("Could not delete note: {error}"));
+                {% endif %}
+            }
+        }
+        cx.notify();
+    }
+
+    {% if preset != "minimal" %}
+    fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let result = match &mut self.state {
+            ViewState::Ready(model) => self.history.undo(|edit| model.apply_edit(edit)),
+            ViewState::Error { .. } => return,
+        };
+        self.finish_history(result, window, cx, Text::CouldNotUndo);
+    }
+
+    fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let result = match &mut self.state {
+            ViewState::Ready(model) => self.history.redo(|edit| model.apply_edit(edit)),
+            ViewState::Error { .. } => return,
+        };
+        self.finish_history(result, window, cx, Text::CouldNotRedo);
+    }
+
+    fn finish_history(
+        &mut self,
+        result: Result<bool, app_core::notes::StoreError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        message: Text,
+    ) {
+        match result {
             Ok(true) => {
                 self.status = None;
                 self.sync_inputs(window, cx);
             }
             Ok(false) => {}
-            Err(error) => self.status = Some(format!("Could not delete note: {error}")),
+            Err(error) => {
+                self.status = Some(i18n::with(
+                    self.language,
+                    message,
+                    &error.to_string(),
+                ));
+            }
         }
         cx.notify();
     }
 
-    fn select_note(&mut self, id: NoteId, window: &mut Window, cx: &mut Context<Self>) {
-        let selected = match &mut self.state {
+    fn on_undo_click(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.undo(window, cx);
+    }
+
+    fn on_redo_click(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.redo(window, cx);
+    }
+
+    fn on_action_undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        self.undo(window, cx);
+    }
+
+    fn on_action_redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        self.redo(window, cx);
+    }
+
+    fn action_sentence(&self, id: &'static str) -> &'static str {
+        i18n::action_sentence(self.language, id)
+            .or_else(|| actions::def(id).map(|def| def.sentence))
+            .unwrap_or(id)
+    }
+
+    fn localized_menus(&self) -> Vec<Menu> {
+        let language = self.language;
+        let titles = actions::MenuTitles {
+            edit: i18n::text(language, Text::MenuEdit).to_owned(),
+            view: i18n::text(language, Text::MenuView).to_owned(),
+            help: i18n::text(language, Text::MenuHelp).to_owned(),
+        };
+        actions::menus_with(WINDOW_TITLE, &titles, &|def| {
+            i18n::action_label(language, def.id)
+                .unwrap_or(def.label)
+                .to_owned()
+        })
+    }
+
+    fn toggle_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let language = self.language.next();
+        self.language = language;
+        self.settings.set(
+            i18n::SETTING_KEY,
+            serde_json::Value::String(language.as_str().to_owned()),
+        );
+        let saved = self.settings.save();
+        let title = i18n::text(language, Text::TitlePlaceholder);
+        self.title_input
+            .update(cx, |state, cx| state.set_placeholder(title, window, cx));
+        let body = i18n::text(language, Text::BodyPlaceholder);
+        self.body_input
+            .update(cx, |state, cx| state.set_placeholder(body, window, cx));
+        let menus = self.localized_menus();
+        cx.set_menus(menus);
+        self.status = saved.err().map(|error| {
+            i18n::with(language, Text::CouldNotSaveSettings, &error.to_string())
+        });
+        cx.notify();
+    }
+
+    fn on_toggle_language_click(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_language(window, cx);
+    }
+
+    fn on_action_toggle_language(
+        &mut self,
+        _: &ToggleLanguage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_language(window, cx);
+    }
+
+    fn open_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.about_open = true;
+        self.keybindings_open = false;
+        self.capturing = None;
+        self.palette.close();
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    fn close_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.about_open = false;
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    fn check_updates(&mut self, cx: &mut Context<Self>) {
+        let version = self.about_info.version;
+        let fetcher = Rc::clone(&self.update_fetcher);
+        self.updates.check(version, fetcher.as_ref());
+        cx.notify();
+    }
+
+    fn toggle_update_checks(&mut self, cx: &mut Context<Self>) {
+        let enabled = !self.updates.enabled();
+        self.updates.set_enabled(enabled);
+        self.settings.set(
+            about::SETTING_KEY,
+            serde_json::Value::Bool(enabled),
+        );
+        let saved = self.settings.save();
+        self.status = saved.err().map(|error| {
+            i18n::with(self.language, Text::CouldNotSaveSettings, &error.to_string())
+        });
+        cx.notify();
+    }
+
+    fn update_status_text(&self) -> String {
+        let language = self.language;
+        if !self.updates.enabled() {
+            return i18n::text(language, Text::AboutUpdatesDisabled).to_owned();
+        }
+        match self.updates.status() {
+            UpdateStatus::Idle | UpdateStatus::Disabled => {
+                i18n::text(language, Text::AboutNotChecked).to_owned()
+            }
+            UpdateStatus::UpToDate { version } => {
+                i18n::with(language, Text::AboutUpToDate, version)
+            }
+            UpdateStatus::Available { version } => {
+                i18n::with(language, Text::AboutUpdateAvailable, version)
+            }
+            UpdateStatus::Failed { message } => {
+                i18n::with(language, Text::AboutUpdateFailed, message)
+            }
+        }
+    }
+
+    fn on_open_about_click(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_about(window, cx);
+    }
+
+    fn on_action_open_about(
+        &mut self,
+        _: &OpenAbout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_about(window, cx);
+    }
+
+    fn on_action_check_updates(
+        &mut self,
+        _: &CheckUpdates,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.check_updates(cx);
+    }
+    {% endif %}
+
+    #[allow(clippy::unused_self)]
+    fn action_label(&self, id: &'static str) -> &'static str {
+        {% if preset != "minimal" %}
+        i18n::action_label(self.language, id)
+            .or_else(|| actions::def(id).map(|def| def.label))
+            .unwrap_or(id)
+        {% else %}
+        actions::def(id).map_or(id, |def| def.label)
+        {% endif %}
+    }
+
+    #[allow(clippy::unused_self)]
+    fn action_tooltip(&self, id: &'static str) -> String {
+        {% if preset != "minimal" %}
+        let sentence = self.action_sentence(id);
+        actions::def(id)
+            .and_then(|def| def.keys.first())
+            .map_or_else(
+                || sentence.to_owned(),
+                |key| format!("{sentence} ({key})"),
+            )
+        {% else %}
+        actions::tooltip(id)
+        {% endif %}
+    }
+
+    fn select_note(&mut self, id: NoteId, window: &mut Window, cx: &mut Context<Self>) {        let selected = match &mut self.state {
             ViewState::Ready(model) => model.select(id),
             ViewState::Error { .. } => false,
         };
@@ -290,9 +604,13 @@ impl AppView {
         self.settings.set_theme(next);
         let save_result = self.settings.save();
         theme::apply(cx, next.is_dark(false));
-        self.status = save_result
-            .err()
-            .map(|error| format!("Could not save settings: {error}"));
+        self.status = save_result.err().map(|error| {
+            {% if preset != "minimal" %}
+            i18n::with(self.language, Text::CouldNotSaveSettings, &error.to_string())
+            {% else %}
+            format!("Could not save settings: {error}")
+            {% endif %}
+        });
         cx.notify();
     }
 
@@ -414,6 +732,7 @@ impl AppView {
 
     fn open_keybindings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keybindings_open = true;
+        self.about_open = false;
         self.keybindings_status = None;
         self.capturing = None;
         self.palette.close();
@@ -442,9 +761,13 @@ impl AppView {
         let saved = self.keybindings.save();
         let next = self.keybindings.overrides();
         actions::apply_overrides(cx, &previous, &next);
-        self.keybindings_status = saved
-            .err()
-            .map(|error| format!("Could not save keybindings: {error}"));
+        self.keybindings_status = saved.err().map(|error| {
+            {% if preset != "minimal" %}
+            i18n::with(self.language, Text::CouldNotSaveKeybindings, &error.to_string())
+            {% else %}
+            format!("Could not save keybindings: {error}")
+            {% endif %}
+        });
         self.capturing = None;
         cx.notify();
     }
@@ -455,9 +778,13 @@ impl AppView {
         let saved = self.keybindings.save();
         let next = self.keybindings.overrides();
         actions::apply_overrides(cx, &previous, &next);
-        self.keybindings_status = saved
-            .err()
-            .map(|error| format!("Could not save keybindings: {error}"));
+        self.keybindings_status = saved.err().map(|error| {
+            {% if preset != "minimal" %}
+            i18n::with(self.language, Text::CouldNotSaveKeybindings, &error.to_string())
+            {% else %}
+            format!("Could not save keybindings: {error}")
+            {% endif %}
+        });
         cx.notify();
     }
 
@@ -483,8 +810,12 @@ impl AppView {
                 self.set_binding(&action_id, binding, cx);
             } else {
                 self.keybindings_status = Some(
+                    {% if preset != "minimal" %}
+                    i18n::text(self.language, Text::KeybindingsNeedsModifier).to_owned()
+                    {% else %}
                     "Add a modifier key (for example Ctrl or Cmd) or press a function key."
-                        .to_owned(),
+                        .to_owned()
+                    {% endif %}
                 );
                 cx.notify();
             }
@@ -497,16 +828,29 @@ impl AppView {
         {
             cx.stop_propagation();
             self.close_keybindings(window, cx);
+            return;
+        }
+        if self.about_open
+            && !self.palette.is_open()
+            && event.keystroke.key == "escape"
+            && !event.keystroke.modifiers.modified()
+        {
+            cx.stop_propagation();
+            self.close_about(window, cx);
         }
     }
 
-    fn palette_entries() -> Vec<PaletteEntry> {
+    fn palette_entries(&self) -> Vec<PaletteEntry> {
         actions::ACTIONS
             .iter()
             .filter_map(|def| {
                 let action = actions::action_for(def.id)?;
                 Some(PaletteEntry::new(
-                    def.id, def.label, def.sentence, def.icon, action,
+                    def.id,
+                    self.action_label(def.id),
+                    self.action_sentence(def.id),
+                    def.icon,
+                    action,
                 ))
             })
             .collect()
@@ -515,8 +859,14 @@ impl AppView {
     fn render_palette(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let entity = cx.entity();
         let confirm = entity.clone();
+        let labels = PaletteLabels {
+            placeholder: i18n::text(self.language, Text::PalettePlaceholder),
+            aria_label: i18n::text(self.language, Text::PaletteAria),
+            empty: i18n::text(self.language, Text::PaletteEmpty),
+        };
         self.palette.render(
-            Self::palette_entries(),
+            self.palette_entries(),
+            &labels,
             move |window, cx| {
                 confirm.update(cx, |this, cx| this.close_palette(window, cx));
             },
@@ -524,6 +874,68 @@ impl AppView {
                 entity.update(cx, |this, cx| this.close_palette(window, cx));
             },
         )
+    }
+
+    fn render_about(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let background = theme.background;
+        let foreground = theme.foreground;
+        let language = self.language;
+        let labels = AboutLabels {
+            title: i18n::text(language, Text::AboutTitle),
+            version: i18n::text(language, Text::AboutVersion),
+            license: i18n::text(language, Text::AboutLicense),
+            build: i18n::text(language, Text::AboutBuild),
+            update_checks: i18n::text(language, Text::AboutUpdateChecks),
+            on: i18n::text(language, Text::AboutOn),
+            off: i18n::text(language, Text::AboutOff),
+            check_updates: self.action_label(actions::CHECK_UPDATES),
+            back: i18n::text(language, Text::AboutBack),
+        };
+        let entity = cx.entity();
+        let check = entity.clone();
+        let toggle = entity.clone();
+        let back = entity;
+        let page = AboutPage::new(
+            self.about_info.clone(),
+            self.updates.enabled(),
+            self.update_status_text(),
+            labels,
+            Rc::new(move |_, _, cx| {
+                check.update(cx, AppView::check_updates);
+            }),
+            Rc::new(move |_, _, cx| {
+                toggle.update(cx, AppView::toggle_update_checks);
+            }),
+            Rc::new(move |_, window, cx| {
+                back.update(cx, |this, cx| this.close_about(window, cx));
+            }),
+        );
+        div()
+            .id("about-page")
+            .test_support()
+            .track_focus(&self.focus_handle)
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(background)
+            .text_color(foreground)
+            .on_action(cx.listener(Self::on_action_new_note))
+            .on_action(cx.listener(Self::on_action_delete_note))
+            .on_action(cx.listener(Self::on_action_toggle_theme))
+            .on_action(cx.listener(Self::on_action_quit))
+            .on_action(cx.listener(Self::on_action_open_palette))
+            .on_action(cx.listener(Self::on_action_close_palette))
+            .on_action(cx.listener(Self::on_action_open_keybindings))
+            .on_action(cx.listener(Self::on_action_undo))
+            .on_action(cx.listener(Self::on_action_redo))
+            .on_action(cx.listener(Self::on_action_toggle_language))
+            .on_action(cx.listener(Self::on_action_open_about))
+            .on_action(cx.listener(Self::on_action_check_updates))
+            .child(page)
+            .when_some(self.render_palette(cx), gpui_kit::ParentElement::child)
+            .into_any_element()
     }
 
     fn render_keybindings(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -534,12 +946,20 @@ impl AppView {
             .iter()
             .map(|def| BindingRow {
                 id: def.id.to_owned(),
-                label: def.label.to_owned(),
-                sentence: def.sentence.to_owned(),
+                label: self.action_label(def.id).to_owned(),
+                sentence: self.action_sentence(def.id).to_owned(),
                 keys: self.keybindings.effective_keys(def.id, def.keys),
                 overridden: self.keybindings.is_overridden(def.id),
             })
             .collect();
+        let labels = KeybindingsLabels {
+            title: i18n::text(self.language, Text::KeybindingsTitle),
+            back: i18n::text(self.language, Text::KeybindingsBack),
+            rebind: i18n::text(self.language, Text::KeybindingsRebind),
+            reset: i18n::text(self.language, Text::KeybindingsReset),
+            press_key: i18n::text(self.language, Text::KeybindingsPressKey),
+            capture: i18n::text(self.language, Text::KeybindingsCapture),
+        };
         let entity = cx.entity();
         let rebind = entity.clone();
         let reset = entity.clone();
@@ -548,6 +968,7 @@ impl AppView {
             rows,
             self.capturing.clone(),
             self.keybindings_status.clone(),
+            labels,
             Rc::new(move |id, _, window, cx| {
                 rebind.update(cx, |this, cx| this.begin_capture(id, window, cx));
             }),
@@ -575,17 +996,22 @@ impl AppView {
             .on_action(cx.listener(Self::on_action_open_palette))
             .on_action(cx.listener(Self::on_action_close_palette))
             .on_action(cx.listener(Self::on_action_open_keybindings))
+            .on_action(cx.listener(Self::on_action_undo))
+            .on_action(cx.listener(Self::on_action_redo))
+            .on_action(cx.listener(Self::on_action_toggle_language))
+            .on_action(cx.listener(Self::on_action_open_about))
+            .on_action(cx.listener(Self::on_action_check_updates))
             .child(page)
             .when_some(self.render_palette(cx), gpui_kit::ParentElement::child)
             .into_any_element()
     }
     {% endif %}
 
-    fn render_header(model: &NotesModel, cx: &mut Context<Self>) -> AnyElement {
+    fn render_header(&self, model: &NotesModel, cx: &mut Context<Self>) -> AnyElement {
         let border = cx.theme().border;
         let mut delete_button = Button::new("delete-note")
-            .label(actions::label(actions::DELETE_NOTE))
-            .tooltip(actions::tooltip(actions::DELETE_NOTE))
+            .label(self.action_label(actions::DELETE_NOTE))
+            .tooltip(self.action_tooltip(actions::DELETE_NOTE))
             .on_click(cx.listener(Self::on_delete_note_click));
         if model.selected().is_none() {
             delete_button = delete_button.disabled(true);
@@ -598,30 +1024,70 @@ impl AppView {
             .py_3()
             .border_b_1()
             .border_color(border)
-            .child(div().text_lg().child("Notes"))
+            .child({
+                {% if preset != "minimal" %}
+                let title = i18n::text(self.language, Text::Notes);
+                {% else %}
+                let title = "Notes";
+                {% endif %}
+                div()
+                    .id("notes-title")
+                    .test_support()
+                    .test_text(title)
+                    .text_lg()
+                    .child(title)
+            })
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
+                    {% if preset != "minimal" %}
+                    .child(
+                        Button::new("undo")
+                            .label(self.action_label(actions::UNDO))
+                            .tooltip(self.action_tooltip(actions::UNDO))
+                            .disabled(!self.history.can_undo())
+                            .on_click(cx.listener(Self::on_undo_click)),
+                    )
+                    .child(
+                        Button::new("redo")
+                            .label(self.action_label(actions::REDO))
+                            .tooltip(self.action_tooltip(actions::REDO))
+                            .disabled(!self.history.can_redo())
+                            .on_click(cx.listener(Self::on_redo_click)),
+                    )
+                    {% endif %}
                     .child(
                         Button::new("toggle-theme")
-                            .label(actions::label(actions::TOGGLE_THEME))
-                            .tooltip(actions::tooltip(actions::TOGGLE_THEME))
+                            .label(self.action_label(actions::TOGGLE_THEME))
+                            .tooltip(self.action_tooltip(actions::TOGGLE_THEME))
                             .on_click(cx.listener(Self::on_toggle_theme_click)),
                     )
                     {% if preset != "minimal" %}
                     .child(
                         Button::new("open-keybindings")
-                            .label(actions::label(actions::OPEN_KEYBINDINGS))
-                            .tooltip(actions::tooltip(actions::OPEN_KEYBINDINGS))
+                            .label(self.action_label(actions::OPEN_KEYBINDINGS))
+                            .tooltip(self.action_tooltip(actions::OPEN_KEYBINDINGS))
                             .on_click(cx.listener(Self::on_open_keybindings_click)),
+                    )
+                    .child(
+                        Button::new("toggle-language")
+                            .label(self.action_label(actions::TOGGLE_LANGUAGE))
+                            .tooltip(self.action_tooltip(actions::TOGGLE_LANGUAGE))
+                            .on_click(cx.listener(Self::on_toggle_language_click)),
+                    )
+                    .child(
+                        Button::new("open-about")
+                            .label(self.action_label(actions::OPEN_ABOUT))
+                            .tooltip(self.action_tooltip(actions::OPEN_ABOUT))
+                            .on_click(cx.listener(Self::on_open_about_click)),
                     )
                     {% endif %}
                     .child(
                         Button::new("new-note")
-                            .label(actions::label(actions::NEW_NOTE))
-                            .tooltip(actions::tooltip(actions::NEW_NOTE))
+                            .label(self.action_label(actions::NEW_NOTE))
+                            .tooltip(self.action_tooltip(actions::NEW_NOTE))
                             .on_click(cx.listener(Self::on_new_note_click)),
                     )
                     .child(delete_button),
@@ -629,7 +1095,8 @@ impl AppView {
             .into_any_element()
     }
 
-    fn render_sidebar(model: &NotesModel, cx: &mut Context<Self>) -> AnyElement {
+    #[allow(clippy::unused_self)]
+    fn render_sidebar(&self, model: &NotesModel, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let background = theme.background;
         let foreground = theme.foreground;
@@ -672,14 +1139,22 @@ impl AppView {
             .children(rows)
             .when(model.notes().is_empty(), |this| {
                 this.child(
-                    div()
-                        .id("notes-empty")
-                        .test_support()
-                        .px_2()
-                        .py_2()
-                        .text_sm()
-                        .text_color(muted_foreground)
-                        .child("No notes yet"),
+                    {
+                        {% if preset != "minimal" %}
+                        let empty = i18n::text(self.language, Text::NoNotesYet);
+                        {% else %}
+                        let empty = "No notes yet";
+                        {% endif %}
+                        div()
+                            .id("notes-empty")
+                            .test_support()
+                            .test_text(empty)
+                            .px_2()
+                            .py_2()
+                            .text_sm()
+                            .text_color(muted_foreground)
+                            .child(empty)
+                    },
                 )
             })
             .into_any_element()
@@ -687,18 +1162,33 @@ impl AppView {
 
     fn render_editor(&self, model: &NotesModel, cx: &mut Context<Self>) -> AnyElement {
         let muted_foreground = cx.theme().muted_foreground;
+        {% if preset != "minimal" %}
+        let title_aria = i18n::text(self.language, Text::NoteTitleAria);
+        let body_aria = i18n::text(self.language, Text::NoteBodyAria);
+        {% else %}
+        let title_aria = "Note title";
+        let body_aria = "Note body";
+        {% endif %}
         model.selected_note().map_or_else(
             || {
-                div()
-                    .id("editor-empty")
-                    .test_support()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(muted_foreground)
-                    .child("Select or create a note")
-                    .into_any_element()
+                {
+                    {% if preset != "minimal" %}
+                    let empty = i18n::text(self.language, Text::SelectOrCreateNote);
+                    {% else %}
+                    let empty = "Select or create a note";
+                    {% endif %}
+                    div()
+                        .id("editor-empty")
+                        .test_support()
+                        .test_text(empty)
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(muted_foreground)
+                        .child(empty)
+                        .into_any_element()
+                }
             },
             |_| {
                 div()
@@ -710,12 +1200,12 @@ impl AppView {
                     .child(
                         Input::new(&self.title_input)
                             .id("note-title")
-                            .aria_label("Note title"),
+                            .aria_label(title_aria),
                     )
                     .child(
                         Input::new(&self.body_input)
                             .id("note-body")
-                            .aria_label("Note body"),
+                            .aria_label(body_aria),
                     )
                     .into_any_element()
             },
@@ -727,8 +1217,8 @@ impl AppView {
         let background = theme.background;
         let foreground = theme.foreground;
         let danger = theme.danger;
-        let header = Self::render_header(model, cx);
-        let sidebar = Self::render_sidebar(model, cx);
+        let header = self.render_header(model, cx);
+        let sidebar = self.render_sidebar(model, cx);
         let editor = self.render_editor(model, cx);
 
         div()
@@ -749,6 +1239,11 @@ impl AppView {
             .on_action(cx.listener(Self::on_action_open_palette))
             .on_action(cx.listener(Self::on_action_close_palette))
             .on_action(cx.listener(Self::on_action_open_keybindings))
+            .on_action(cx.listener(Self::on_action_undo))
+            .on_action(cx.listener(Self::on_action_redo))
+            .on_action(cx.listener(Self::on_action_toggle_language))
+            .on_action(cx.listener(Self::on_action_open_about))
+            .on_action(cx.listener(Self::on_action_check_updates))
             {% endif %}
             .child(header)
             .child(
@@ -778,15 +1273,39 @@ impl AppView {
     }
 }
 
+{% if preset != "minimal" %}
+impl AppView {
+    /// Replaces the update fetcher used by "Check for Updates".
+    ///
+    /// The default [`NoNetworkFetcher`] stays offline; tests inject a fake
+    /// fetcher here to observe checks without touching the network.
+    #[must_use]
+    pub fn with_update_fetcher(mut self, fetcher: Rc<dyn UpdateFetcher>) -> Self {
+        self.update_fetcher = fetcher;
+        self
+    }
+}
+{% endif %}
+
 impl Render for AppView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match &self.state {
-            ViewState::Error { message } => ErrorPage::new(message.clone())
-                .on_retry(cx.listener(Self::on_retry_click))
-                .into_any_element(),
+            ViewState::Error { message } => {
+                {% if preset != "minimal" %}
+                let page = ErrorPage::new(message.clone())
+                    .title(i18n::text(self.language, Text::ErrorTitle))
+                    .retry_label(i18n::text(self.language, Text::ErrorRetry));
+                {% else %}
+                let page = ErrorPage::new(message.clone());
+                {% endif %}
+                page.on_retry(cx.listener(Self::on_retry_click))
+                    .into_any_element()
+            }
             ViewState::Ready(model) => {
                 {% if preset != "minimal" %}
-                if self.keybindings_open {
+                if self.about_open {
+                    self.render_about(cx)
+                } else if self.keybindings_open {
                     self.render_keybindings(cx)
                 } else {
                     self.render_notes(model, cx)

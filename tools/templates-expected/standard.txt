@@ -22,10 +22,13 @@ clippy.toml
 crates/app/Cargo.toml
 crates/app/assets/icon.svg
 crates/app/assets/theme.json
+crates/app/src/about.rs
 crates/app/src/actions.rs
 crates/app/src/app.rs
 crates/app/src/assets.rs
 crates/app/src/error_page.rs
+crates/app/src/history.rs
+crates/app/src/i18n.rs
 crates/app/src/keybindings.rs
 crates/app/src/lib.rs
 crates/app/src/main.rs

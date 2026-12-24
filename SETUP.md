@@ -106,9 +106,10 @@ rewrites them for hand review before you commit.
 - Windows: `%APPDATA%\{{project-name}}\`
 
 Files: `notes.json` (the notes document) and `settings.json` (theme
-preference plus any unknown keys, preserved on save){% if preset != "minimal" %}
-and `prefs.json` (keybinding overrides under `keybindings`, also preserving
-unknown keys){% endif %}. Override the directory with `APP_DATA_DIR`:
+preference, the interface language and update-check preference, plus any
+unknown keys, preserved on save){% if preset != "minimal" %} and `prefs.json`
+(keybinding overrides under `keybindings`, also preserving unknown
+keys){% endif %}. Override the directory with `APP_DATA_DIR`:
 
 ```sh
 APP_DATA_DIR=/tmp/notes-demo mise run app
@@ -124,9 +125,10 @@ cargo generate --git <template-repo-url> -n my-app -d preset=minimal
 `preset` accepts `minimal` (default), `standard` and `full`. Preset-specific
 files that are not shipped are pruned at generation time. After generating,
 you can rename the project at any time with `./tools/rename.sh <new-name>`.
-`standard`/`full` add the command palette, the keybindings settings page and
-the standard toolchain described above; `minimal` omits those files, tools
-and tasks.
+`standard`/`full` add the command palette, the keybindings settings page,
+undo/redo, i18n (English / Simplified Chinese), the About page with opt-in
+update checks (off by default) and the standard toolchain described above;
+`minimal` omits those files, tools and tasks.
 
 ## Troubleshooting
 
