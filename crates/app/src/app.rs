@@ -27,11 +27,13 @@ use gpui_kit::{
 
 use app_core::{
     domain::NoteId,
+    notes::NotesStore,
     now_unix,
     paths::AppPaths,
 };
 
 use crate::actions::{self, DeleteNote, NewNote, Quit, ToggleTheme};
+use crate::env::Hooks;
 {% if preset != "minimal" %}
 use crate::about::{
     self, AboutInfo, AboutLabels, AboutPage, NoNetworkFetcher, UpdateFetcher, UpdateState,
@@ -198,6 +200,7 @@ enum ViewState {
 /// Root view of the application.
 pub struct AppView {
     paths: AppPaths,
+    hooks: Hooks,
     settings: Settings,
     state: ViewState,
     title_input: Entity<InputState>,
@@ -224,13 +227,31 @@ impl AppView {
     /// Builds the view, loading settings and the notes file from `paths`.
     ///
     /// A corrupt settings file falls back to defaults; a corrupt notes file
-    /// switches the view to [`ErrorPage`] until the user retries.
+    /// switches the view to [`ErrorPage`] until the user retries. Environment
+    /// hooks (`APP_THEME`, `APP_DRY_RUN`) are read from the process
+    /// environment; see [`crate::env`].
     pub fn new(window: &mut Window, cx: &mut Context<Self>, paths: AppPaths) -> Self {
+        Self::new_with_hooks(window, cx, paths, Hooks::from_env())
+    }
+
+    /// Builds the view with explicit environment hooks; tests use this to
+    /// exercise `APP_THEME` and `APP_DRY_RUN` without touching process globals.
+    pub fn new_with_hooks(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        paths: AppPaths,
+        hooks: Hooks,
+    ) -> Self {
         let settings_path = paths.settings_file();
-        let settings =
-            Settings::load(&settings_path).unwrap_or_else(|_| Settings::empty(settings_path));
+        let settings = Settings::load(&settings_path)
+            .unwrap_or_else(|_| Settings::empty(settings_path))
+            .with_dry_run(hooks.dry_run());
         let system_dark = window_is_dark(window);
-        theme::apply(cx, settings.theme().is_dark(system_dark));
+        let theme_preference = hooks
+            .theme()
+            .and_then(ThemePreference::parse)
+            .unwrap_or_else(|| settings.theme());
+        theme::apply(cx, theme_preference.is_dark(system_dark));
 
         {% if preset != "minimal" %}
         let language = settings
@@ -259,7 +280,12 @@ impl AppView {
             }
         }));
         {% endif %}
-        let state = match NotesModel::open(paths.notes_file()) {
+        let notes_store = if hooks.dry_run() {
+            NotesStore::with_dry_run(paths.notes_file())
+        } else {
+            NotesStore::new(paths.notes_file())
+        };
+        let state = match NotesModel::open_with_store(notes_store) {
             Ok(model) => ViewState::Ready(model),
             Err(error) => ViewState::Error {
                 message: error.to_string(),
@@ -268,7 +294,8 @@ impl AppView {
         let focus_handle = cx.focus_handle();
         {% if preset != "minimal" %}
         let keybindings = Keybindings::load(paths.prefs_file())
-            .unwrap_or_else(|_| Keybindings::empty(paths.prefs_file()));
+            .unwrap_or_else(|_| Keybindings::empty(paths.prefs_file()))
+            .with_dry_run(hooks.dry_run());
         actions::apply_overrides(
             cx,
             &actions::KeyOverrides::new(),
@@ -280,6 +307,7 @@ impl AppView {
         {% endif %}
         let mut view = Self {
             paths,
+            hooks,
             settings,
             state,
             title_input,
@@ -301,6 +329,9 @@ impl AppView {
             palette,
             {% endif %}
         };
+        if view.hooks.dry_run() {
+            view.hooks.record("enabled (no files will be written)");
+        }
         view.sync_inputs(window, cx);
         view.focus_handle.focus(window, cx);
         {% if preset != "minimal" %}
@@ -363,6 +394,7 @@ impl AppView {
                 {% else %}
                 let _ = inverse;
                 {% endif %}
+                self.hooks.record("EditNote");
                 self.status = None;
             }
             Ok(None) => {}
@@ -393,6 +425,7 @@ impl AppView {
                 {% else %}
                 let _ = inverse;
                 {% endif %}
+                self.hooks.record("NewNote");
                 self.status = None;
                 self.sync_inputs(window, cx);
             }
@@ -423,6 +456,7 @@ impl AppView {
                 {% else %}
                 let _ = inverse;
                 {% endif %}
+                self.hooks.record("DeleteNote");
                 self.status = None;
                 self.sync_inputs(window, cx);
             }
@@ -527,6 +561,7 @@ impl AppView {
             serde_json::Value::String(language.as_str().to_owned()),
         );
         let saved = self.settings.save();
+        self.hooks.record("ToggleLanguage");
         let title = i18n::text(language, Text::TitlePlaceholder);
         self.title_input
             .update(cx, |state, cx| state.set_placeholder(title, window, cx));
@@ -589,6 +624,7 @@ impl AppView {
             serde_json::Value::Bool(enabled),
         );
         let saved = self.settings.save();
+        self.hooks.record("ToggleUpdateChecks");
         self.status = saved.err().map(|error| {
             i18n::with(self.language, Text::CouldNotSaveSettings, &error.to_string())
         });
@@ -690,6 +726,7 @@ impl AppView {
         self.settings.set_theme(next);
         let save_result = self.settings.save();
         theme::apply(cx, next.is_dark(false));
+        self.hooks.record("ToggleTheme");
         self.status = save_result.err().map(|error| {
             {% if preset != "minimal" %}
             i18n::with(self.language, Text::CouldNotSaveSettings, &error.to_string())
@@ -847,6 +884,7 @@ impl AppView {
         let previous = self.keybindings.overrides();
         self.keybindings.set(action_id, [binding]);
         let saved = self.keybindings.save();
+        self.hooks.record("SetKeybinding");
         let next = self.keybindings.overrides();
         actions::apply_overrides(cx, &previous, &next);
         self.keybindings_status = saved.err().map(|error| {
@@ -864,6 +902,7 @@ impl AppView {
         let previous = self.keybindings.overrides();
         self.keybindings.reset(action_id);
         let saved = self.keybindings.save();
+        self.hooks.record("ResetKeybinding");
         let next = self.keybindings.overrides();
         actions::apply_overrides(cx, &previous, &next);
         self.keybindings_status = saved.err().map(|error| {
@@ -1417,6 +1456,7 @@ impl AppView {
                         match result {
                             Ok((_note, inverse)) => {
                                 self.history.record(inverse);
+                                self.hooks.record("NewNote");
                                 self.status = None;
                                 self.sync_inputs(window, cx);
                             }

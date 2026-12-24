@@ -66,6 +66,7 @@ impl From<EditError> for StoreError {
 pub struct NotesStore {
     path: PathBuf,
     faults: Faults,
+    dry_run: bool,
 }
 
 impl NotesStore {
@@ -81,6 +82,20 @@ impl NotesStore {
         Self {
             path: path.into(),
             faults,
+            dry_run: false,
+        }
+    }
+
+    /// Creates a store that applies edits in memory but never writes `path`.
+    ///
+    /// Used by `APP_DRY_RUN` so a driven preview can click through mutating
+    /// actions without touching the user's notes file.
+    #[must_use]
+    pub fn with_dry_run(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            faults: Faults::none(),
+            dry_run: true,
         }
     }
 
@@ -106,11 +121,17 @@ impl NotesStore {
 
     /// Saves the document atomically, with a trailing newline.
     ///
+    /// A dry-run store (see [`Self::with_dry_run`]) keeps `document` as the
+    /// source of truth for the session and writes nothing.
+    ///
     /// # Errors
     ///
     /// Returns [`StoreError::Json`] when serialization fails and
     /// [`StoreError::Io`] when the atomic write fails.
     pub fn save(&self, document: &NotesDocument) -> Result<(), StoreError> {
+        if self.dry_run {
+            return Ok(());
+        }
         let mut bytes = serde_json::to_vec_pretty(document)?;
         bytes.push(b'\n');
         fsio::write_atomic_with(&self.path, &bytes, &self.faults)?;
@@ -221,5 +242,27 @@ mod tests {
         ));
         assert_eq!(document, before);
         assert_eq!(NotesStore::new(&path).load().unwrap(), before);
+    }
+
+    #[test]
+    fn dry_run_applies_edits_in_memory_without_writing() {
+        let dir = TempDir::new("notes-dry-run");
+        let path = dir.path().join("notes.json");
+        let store = NotesStore::with_dry_run(&path);
+        let mut document = NotesDocument::new();
+        let edit = Edit::Insert {
+            index: 0,
+            note: Note::new(NoteId::new(1), "Memory", "only", 5),
+        };
+        let inverse = store.apply(&mut document, &edit).unwrap();
+        assert_eq!(inverse, Edit::Remove { id: NoteId::new(1) });
+        assert_eq!(document.notes().len(), 1);
+        assert!(!path.exists(), "dry run must not create the notes file");
+
+        // An existing file is left byte-for-byte unchanged as well.
+        NotesStore::new(&path).save(&NotesDocument::new()).unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+        store.save(&document).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
     }
 }

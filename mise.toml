@@ -22,6 +22,14 @@ run = "cargo run -p {{project-name}}-app"
 description = "Render screenshots in a Linux container (needs Docker, native arch; pass `update` to approve baselines)"
 run = "tools/screens.sh"
 
+[tasks.shot]
+description = "Render deterministic PNG previews with gpui_kit::driver (local preview only; skips in CI or without a desktop session)"
+run = "tools/shot.sh"
+
+[tasks.perf]
+description = "Measure startup and key/click latency with gpui_kit::driver (local only; skips in CI or without a desktop session)"
+run = "tools/perf.sh"
+
 [tasks.check]
 description = "Full quality gate; mirrors the CI jobs"
 run = [
