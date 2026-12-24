@@ -169,10 +169,18 @@ impl Settings {
 
     /// Stores the theme preference.
     pub fn set_theme(&mut self, preference: ThemePreference) {
-        self.values.insert(
-            THEME_KEY.to_owned(),
+        self.set(
+            THEME_KEY,
             Value::String(preference.as_str().to_owned()),
         );
+    }
+
+    /// Stores an arbitrary JSON value under `key`.
+    ///
+    /// Standard/full modules (language, update checks) use this through
+    /// `app.rs`; every other key, known or unknown, is preserved on save.
+    pub fn set(&mut self, key: impl Into<String>, value: Value) {
+        self.values.insert(key.into(), value);
     }
 
     /// Returns a raw value by key, including keys this version does not know.
@@ -240,6 +248,23 @@ mod tests {
             Some(&serde_json::json!({"enabled": true}))
         );
         assert_eq!(reloaded.get("count"), Some(&serde_json::json!(3)));
+    }
+
+    #[test]
+    fn set_stores_values_without_dropping_unknown_keys() {
+        let dir = TempDir::new("settings-set");
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{"future_setting":true}"#).unwrap();
+        let mut settings = Settings::load(&path).unwrap();
+        settings.set("language", serde_json::json!("zh"));
+        settings.save().unwrap();
+
+        let reloaded = Settings::load(&path).unwrap();
+        assert_eq!(reloaded.get("language"), Some(&serde_json::json!("zh")));
+        assert_eq!(
+            reloaded.get("future_setting"),
+            Some(&serde_json::json!(true))
+        );
     }
 
     #[test]

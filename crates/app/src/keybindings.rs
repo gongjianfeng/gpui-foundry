@@ -19,6 +19,7 @@ use std::{
 };
 
 use app_core::fsio::{self, Faults, FsioError};
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::{ActiveTheme as _, button::Button, kbd::Kbd};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -279,6 +280,29 @@ pub struct BindingRow {
     pub overridden: bool,
 }
 
+/// Labels shown on the keybindings page, supplied by `app.rs` from i18n.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeybindingsLabels {
+    /// Page title.
+    pub title: &'static str,
+    /// Back button label.
+    pub back: &'static str,
+    /// Rebind button label.
+    pub rebind: &'static str,
+    /// Reset button label.
+    pub reset: &'static str,
+    /// Rebind button label while capturing a key.
+    pub press_key: &'static str,
+    /// Capture prompt; `{value}` is replaced with the action label.
+    pub capture: &'static str,
+}
+
+impl KeybindingsLabels {
+    fn capture_text(&self, label: &str) -> String {
+        self.capture.replace("{value}", label)
+    }
+}
+
 /// Callback invoked with the action id of the clicked row.
 pub type RowHandler = Rc<dyn Fn(&str, &ClickEvent, &mut Window, &mut App)>;
 /// Callback invoked when the Back button is clicked.
@@ -290,18 +314,21 @@ pub struct KeybindingsPage {
     rows: Vec<BindingRow>,
     capturing: Option<String>,
     status: Option<String>,
+    labels: KeybindingsLabels,
     on_rebind: RowHandler,
     on_reset: RowHandler,
     on_back: BackHandler,
 }
 
 impl KeybindingsPage {
-    /// Builds the page from effective rows and handlers supplied by `app.rs`.
+    /// Builds the page from effective rows, localized labels and handlers
+    /// supplied by `app.rs`.
     #[must_use]
     pub fn new(
         rows: Vec<BindingRow>,
         capturing: Option<String>,
         status: Option<String>,
+        labels: KeybindingsLabels,
         on_rebind: RowHandler,
         on_reset: RowHandler,
         on_back: BackHandler,
@@ -310,6 +337,7 @@ impl KeybindingsPage {
             rows,
             capturing,
             status,
+            labels,
             on_rebind,
             on_reset,
             on_back,
@@ -320,6 +348,7 @@ impl KeybindingsPage {
 fn render_row(
     row: BindingRow,
     capturing: Option<&str>,
+    labels: &KeybindingsLabels,
     cx: &App,
     on_rebind: &RowHandler,
     on_reset: &RowHandler,
@@ -353,19 +382,22 @@ fn render_row(
         .border_b_1()
         .border_color(theme.border)
         .when(is_capturing, |this| this.bg(theme.muted))
-        .child(
+        .child({
+            let label = row.label.clone();
+            let sentence = row.sentence;
             div()
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(row.label)
+                .child(div().test_text(label.clone()).child(label))
                 .child(
                     div()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child(row.sentence),
-                ),
-        )
+                        .test_text(sentence.clone())
+                        .child(sentence),
+                )
+        })
         .child(
             div()
                 .flex()
@@ -373,16 +405,16 @@ fn render_row(
                 .gap_2()
                 .child(div().flex().items_center().gap_1().children(keys))
                 .child(Button::new(rebind_id).label(if is_capturing {
-                    "Press a key…"
+                    labels.press_key
                 } else {
-                    "Rebind"
+                    labels.rebind
                 }).on_click(move |event, window, cx| {
                     rebind_handler(&rebind_action, event, window, cx);
                 }))
                 .when(row.overridden, |this| {
                     this.child(
                         Button::new(reset_id)
-                            .label("Reset")
+                            .label(labels.reset)
                             .on_click(move |event, window, cx| {
                                 reset_handler(&reset_action, event, window, cx);
                             }),
@@ -397,16 +429,27 @@ impl RenderOnce for KeybindingsPage {
         let border = cx.theme().border;
         let muted = cx.theme().muted;
         let danger = cx.theme().danger;
+        let labels = self.labels;
         let capturing_label = self
             .capturing
             .as_ref()
             .and_then(|id| self.rows.iter().find(|row| &row.id == id))
             .map(|row| row.label.clone());
+        let capture_prompt = capturing_label
+            .as_deref()
+            .map(|label| labels.capture_text(label));
         let capturing = self.capturing;
         let on_rebind = self.on_rebind;
         let on_reset = self.on_reset;
         let rows = self.rows.into_iter().map(|row| {
-            render_row(row, capturing.as_deref(), cx, &on_rebind, &on_reset)
+            render_row(
+                row,
+                capturing.as_deref(),
+                &labels,
+                cx,
+                &on_rebind,
+                &on_reset,
+            )
         });
 
         let back_handler = self.on_back;
@@ -415,17 +458,17 @@ impl RenderOnce for KeybindingsPage {
             .size_full()
             .flex()
             .flex_col()
-            .when_some(capturing_label, |this, label| {
+            .when_some(capture_prompt, |this, prompt| {
                 this.child(
                     div()
                         .id("capture-indicator")
                         .test_support()
-                        .aria_label(format!("Press a new shortcut for {label}"))
+                        .aria_label(prompt.clone())
                         .px_4()
                         .py_2()
                         .bg(muted)
                         .text_sm()
-                        .child(format!("Press a new shortcut for {label}… (Esc cancels)")),
+                        .child(prompt),
                 )
             })
             .child(
@@ -437,8 +480,13 @@ impl RenderOnce for KeybindingsPage {
                     .py_3()
                     .border_b_1()
                     .border_color(border)
-                    .child(div().text_lg().child("Keyboard Shortcuts"))
-                    .child(Button::new("keybindings-back").label("Back").on_click(
+                    .child(
+                        div()
+                            .text_lg()
+                            .test_text(labels.title)
+                            .child(labels.title),
+                    )
+                    .child(Button::new("keybindings-back").label(labels.back).on_click(
                         move |event, window, cx| {
                             back_handler(event, window, cx);
                         },

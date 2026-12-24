@@ -48,6 +48,17 @@ impl PaletteEntry {
     }
 }
 
+/// Labels shown in the palette, supplied by `app.rs` from i18n.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaletteLabels {
+    /// Input placeholder.
+    pub placeholder: &'static str,
+    /// Accessible label of the palette.
+    pub aria_label: &'static str,
+    /// Shown when no command matches the query.
+    pub empty: &'static str,
+}
+
 /// Open state and GPUI state of the command palette.
 pub struct Palette {
     open: bool,
@@ -91,6 +102,7 @@ impl Palette {
     pub fn render<F, C>(
         &self,
         entries: Vec<PaletteEntry>,
+        labels: &PaletteLabels,
         on_confirm: F,
         on_cancel: C,
     ) -> Option<AnyElement>
@@ -101,6 +113,7 @@ impl Palette {
         if !self.open {
             return None;
         }
+        let empty_text = labels.empty;
         let items = entries.into_iter().map(|entry| {
             CommandItem::new()
                 .label(entry.label)
@@ -124,18 +137,18 @@ impl Palette {
                 .child(
                     div().id("palette").test_support().w(px(520.)).child(
                         Command::new(&self.state)
-                            .placeholder("Type a command or search…")
-                            .aria_label("Command palette")
+                            .placeholder(labels.placeholder)
+                            .aria_label(labels.aria_label)
                             .accessibility_id("command-palette")
                             .max_h(px(360.))
                             .items(items)
-                            .empty(|_, _, _| {
+                            .empty(move |_, _, _| {
                                 div()
                                     .id("palette-empty")
                                     .test_support()
                                     .px_4()
                                     .py_3()
-                                    .child("No matching commands")
+                                    .child(empty_text)
                             })
                             .on_confirm(move |_, window, cx| on_confirm(window, cx))
                             .on_cancel(move |window, cx| on_cancel(window, cx)),

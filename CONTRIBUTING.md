@@ -13,7 +13,8 @@ it lists the house rules, module conventions and common commands.
    - UI behavior in `crates/app/tests/it.rs` with `#[gpui_kit::test]`,
    - offscreen screenshots in `crates/app/tests/screens.rs`; run them with
      `mise run screens` (needs Docker; they skip on macOS nextest){% if preset != "minimal" %},
-   - command palette, keybindings persistence and theme contrast in
+   - command palette, keybindings persistence, undo/redo, language switching,
+     About/update checks, unknown-key preservation and theme contrast in
      `crates/app/tests/standard.rs`{% endif %}.
 4. Run `mise run quick` while iterating and `mise run check` before pushing.
    CI (`.github/workflows/ci.yml`) runs the same checks on push to `main`, on

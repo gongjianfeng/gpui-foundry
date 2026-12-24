@@ -3,15 +3,58 @@
 
 #![allow(clippy::unwrap_used)]
 
-use app::{actions, notes::NotesModel, theme::ThemeFile};
-use app_core::paths::AppPaths;
+use std::{cell::Cell, rc::Rc};
+
+use app::{
+    about::{AboutInfo, UpdateFetcher},
+    actions,
+    app::AppView,
+    i18n::{self, Language},
+    notes::NotesModel,
+    theme::ThemeFile,
+};
+use app_core::{
+    domain::{Note, NoteId, NotesDocument},
+    notes::NotesStore,
+    paths::AppPaths,
+};
+use gpui_kit::base::Root;
 use gpui_kit::component::{IndexPath, Theme, kbd::Kbd};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Keystroke, TestAppContext, Window};
+use gpui_kit::{
+    AppContext as _, Entity, Keystroke, MenuItem, TestAppContext, Window, WindowHandle, px, size,
+};
 use serde_json::{Value, json};
 
 use super::open_app;
-use crate::common::TempDir;
+use crate::common::{TempDir, open_window};
+
+struct FakeFetcher {
+    calls: Rc<Cell<usize>>,
+    result: Result<String, String>,
+}
+
+impl UpdateFetcher for FakeFetcher {
+    fn latest_version(&self) -> Result<String, String> {
+        self.calls.set(self.calls.get() + 1);
+        self.result.clone()
+    }
+}
+
+fn open_app_with_fetcher(
+    cx: &mut TestAppContext,
+    paths: AppPaths,
+    fetcher: Rc<dyn UpdateFetcher>,
+) -> (WindowHandle<Root>, Entity<AppView>) {
+    cx.update(gpui_kit::init);
+    open_window(cx, Some(size(px(960.), px(640.))), |window, cx| {
+        cx.new(|cx| AppView::new(window, cx, paths).with_update_fetcher(fetcher))
+    })
+}
+
+fn stored_document(paths: &AppPaths) -> NotesDocument {
+    NotesStore::new(paths.notes_file()).load().unwrap()
+}
 
 fn note_count(paths: &AppPaths) -> usize {
     NotesModel::open(paths.notes_file()).unwrap().notes().len()
@@ -26,6 +69,10 @@ fn window_texts(window: &Window) -> Vec<String> {
         .into_iter()
         .map(|text| text.text().to_owned())
         .collect()
+}
+
+fn is_disabled(window: &Window, id: &'static str) -> bool {
+    window.find(id).disabled() == Some(true)
 }
 
 fn action_index(id: &str) -> usize {
@@ -326,8 +373,7 @@ fn persisted_keybindings_apply_after_restart_and_update_the_palette_hint(cx: &mu
 }
 
 #[test]
-fn bundled_theme_has_accent_and_meets_wcag_aa_in_light_and_dark() {
-    let theme = ThemeFile::bundled();
+fn bundled_theme_has_accent_and_meets_wcag_aa_in_light_and_dark() {    let theme = ThemeFile::bundled();
     assert_ne!(theme.light.accent, theme.dark.accent);
     for dark in [false, true] {
         let palette = theme.palette(dark);
@@ -346,4 +392,387 @@ fn bundled_theme_has_accent_and_meets_wcag_aa_in_light_and_dark() {
             "accent/background in dark={dark} has contrast {accent_background:.2}, expected >= 3.0"
         );
     }
+}
+
+#[gpui_kit::test]
+fn undo_redo_restore_the_exact_core_edit_states(cx: &mut TestAppContext) {
+    let dir = TempDir::new("history");
+    let paths = AppPaths::from_root(dir.path());
+    let seeded = NotesDocument::with_notes(vec![Note::new(
+        NoteId::new(1),
+        "First",
+        "body",
+        100,
+    )]);
+    NotesStore::new(paths.notes_file()).save(&seeded).unwrap();
+    let (handle, _view) = open_app(cx, paths.clone());
+    let window_handle = handle.into();
+
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(is_disabled(window, "undo"));
+        assert!(is_disabled(window, "redo"));
+        window.click("note-title", cx);
+        window.input("X", cx);
+    })
+    .unwrap();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("note-title").value(), Some("FirstX"));
+        assert!(!is_disabled(window, "undo"));
+        assert!(is_disabled(window, "redo"));
+    })
+    .unwrap();
+    let edited = stored_document(&paths);
+    assert_eq!(edited.get(NoteId::new(1)).unwrap().title, "FirstX");
+    assert_ne!(edited, seeded);
+
+    // Undo through the registry shortcut restores the previous core document
+    // (title, body and timestamp all come from the inverse `Edit::Update`).
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("secondary-z", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("note-title").value(), Some("First"));
+        assert!(!is_disabled(window, "redo"));
+    })
+    .unwrap();
+    assert_eq!(stored_document(&paths), seeded);
+
+    // Redo through the registry action re-applies the edit.
+    cx.dispatch_action(window_handle, actions::Redo);
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("note-title").value(), Some("FirstX"));
+    })
+    .unwrap();
+    assert_eq!(stored_document(&paths), edited);
+
+    // The buttons drive the same history; a fresh edit clears the redo stack.
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("undo", cx);
+    })
+    .unwrap();
+    assert_eq!(stored_document(&paths), seeded);
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!is_disabled(window, "redo"));
+        window.click("redo", cx);
+    })
+    .unwrap();
+    assert_eq!(stored_document(&paths), edited);
+
+    // Create a note, then undo/redo it with actions: the created note's id,
+    // text and timestamp survive the round trip unchanged.
+    cx.dispatch_action(window_handle, actions::NewNote);
+    let after_create = stored_document(&paths);
+    assert_eq!(after_create.notes().len(), 2);
+    cx.dispatch_action(window_handle, actions::Undo);
+    assert_eq!(stored_document(&paths), edited);
+    cx.dispatch_action(window_handle, actions::Redo);
+    assert_eq!(stored_document(&paths), after_create);
+
+    // Delete the selected note, then undo/redo the removal.
+    cx.dispatch_action(window_handle, actions::DeleteNote);
+    let after_delete = stored_document(&paths);
+    assert_eq!(after_delete.notes().len(), 1);
+    cx.dispatch_action(window_handle, actions::Undo);
+    assert_eq!(stored_document(&paths), after_create);
+    cx.dispatch_action(window_handle, actions::Redo);
+    assert_eq!(stored_document(&paths), after_delete);
+}
+
+#[test]
+fn every_registered_action_has_localized_text() {
+    for language in Language::ALL {
+        for def in actions::ACTIONS {
+            let label = i18n::action_label(language, def.id)
+                .unwrap_or_else(|| panic!("{} has no label for {language:?}", def.id));
+            let sentence = i18n::action_sentence(language, def.id)
+                .unwrap_or_else(|| panic!("{} has no sentence for {language:?}", def.id));
+            assert!(!label.is_empty(), "{} label ({language:?})", def.id);
+            assert!(!sentence.is_empty(), "{} sentence ({language:?})", def.id);
+        }
+    }
+}
+
+#[gpui_kit::test]
+#[allow(clippy::too_many_lines)]
+fn language_switches_localize_ui_and_persist(cx: &mut TestAppContext) {
+    let dir = TempDir::new("i18n");
+    let paths = AppPaths::from_root(dir.path());
+    std::fs::write(
+        paths.settings_file(),
+        r#"{"future_setting":{"enabled":true},"count":3}"#,
+    )
+    .unwrap();
+    let (handle, _view) = open_app(cx, paths.clone());
+    let window_handle = handle.into();
+
+    // Default language is English (no `language` key in settings.json).
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        let texts = window_texts(window);
+        assert!(texts.iter().any(|text| text == "Notes"), "{texts:?}");
+        assert!(texts.iter().any(|text| text == "No notes yet"), "{texts:?}");
+        assert_eq!(window.find("new-note").label(), Some("New Note"));
+        window.click("new-note", cx);
+    })
+    .unwrap();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("note-title").placeholder(), Some("Title"));
+        assert_eq!(window.find("note-body").placeholder(), Some("Content"));
+        window.click("toggle-language", cx);
+    })
+    .unwrap();
+
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        let texts = window_texts(window);
+        assert!(texts.iter().any(|text| text == "笔记"), "{texts:?}");
+        assert_eq!(window.find("new-note").label(), Some("新建笔记"));
+        assert_eq!(window.find("toggle-theme").label(), Some("切换主题"));
+        assert_eq!(window.find("toggle-language").label(), Some("切换语言"));
+        assert_eq!(window.find("note-title").placeholder(), Some("标题"));
+        assert_eq!(window.find("note-body").placeholder(), Some("内容"));
+        window.click("open-keybindings", cx);
+    })
+    .unwrap();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        let texts = window_texts(window);
+        assert!(texts.iter().any(|text| text == "键盘快捷键"), "{texts:?}");
+        assert!(texts.iter().any(|text| text == "新建笔记"), "{texts:?}");
+        assert_eq!(window.find("keybindings-back").label(), Some("返回"));
+        window.click("keybindings-back", cx);
+    })
+    .unwrap();
+    cx.dispatch_action(window_handle, actions::OpenPalette);
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window
+                .find(IndexPath::new(action_index(actions::NEW_NOTE)))
+                .label(),
+            Some("新建笔记")
+        );
+    })
+    .unwrap();
+    cx.dispatch_action(window_handle, actions::ClosePalette);
+
+    cx.dispatch_action(window_handle, actions::OpenAbout);
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        let texts = window_texts(window);
+        assert!(texts.iter().any(|text| text == "关于"), "{texts:?}");
+        assert_eq!(window.find("update-toggle").label(), Some("更新检查: 关"));
+        assert!(is_disabled(window, "check-updates"));
+        assert_eq!(window.find("update-status").label(), Some("更新检查已关闭"));
+        window.click("about-back", cx);
+    })
+    .unwrap();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("about-page").is_none());
+    })
+    .unwrap();
+
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(paths.settings_file()).unwrap()).unwrap();
+    assert_eq!(saved["language"], json!("zh"));
+    assert_eq!(saved["future_setting"], json!({"enabled": true}));
+    assert_eq!(saved["count"], json!(3));
+
+    // A fresh app context (restart) starts in the persisted language.
+    let mut restarted = cx.new_app();
+    let (restarted_handle, _restarted_view) = open_app(&mut restarted, paths.clone());
+    let restarted_window = restarted_handle.into();
+    restarted
+        .update_window(restarted_window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("new-note").label(), Some("新建笔记"));
+            assert_eq!(window.find("toggle-language").label(), Some("切换语言"));
+            assert_eq!(window.find("note-title").placeholder(), Some("标题"));
+            window.click("toggle-language", cx);
+        })
+        .unwrap();
+    restarted
+        .update_window(restarted_window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("new-note").label(), Some("New Note"));
+            assert_eq!(window.find("note-title").placeholder(), Some("Title"));
+        })
+        .unwrap();
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(paths.settings_file()).unwrap()).unwrap();
+    assert_eq!(saved["language"], json!("en"));
+    assert_eq!(saved["future_setting"], json!({"enabled": true}));
+    assert_eq!(saved["count"], json!(3));
+}
+
+#[gpui_kit::test]
+fn about_page_shows_app_info_and_update_checks_default_off(cx: &mut TestAppContext) {
+    let dir = TempDir::new("about");
+    let paths = AppPaths::from_root(dir.path());
+    std::fs::write(paths.settings_file(), r#"{"future_setting":{"enabled":true}}"#).unwrap();
+    let calls = Rc::new(Cell::new(0));
+    let fetcher = Rc::new(FakeFetcher {
+        calls: Rc::clone(&calls),
+        result: Ok("9.9.9".to_owned()),
+    });
+    let (handle, _view) = open_app_with_fetcher(cx, paths.clone(), fetcher);
+    let window_handle = handle.into();
+
+    assert!(actions::def(actions::OPEN_ABOUT).is_some());
+    assert!(actions::def(actions::CHECK_UPDATES).is_some());
+
+    // Default: update checks are off, and asking for a check does not fetch.
+    cx.dispatch_action(window_handle, actions::CheckUpdates);
+    assert_eq!(calls.get(), 0, "disabled update checks never call the fetcher");
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(paths.settings_file()).unwrap()).unwrap();
+    assert!(saved.get("update_checks").is_none());
+
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("about-page").is_none());
+        window.click("open-about", cx);
+    })
+    .unwrap();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("about-page").visible());
+        let info = AboutInfo::bundled();
+        assert_eq!(window.find("about-name").label(), Some(info.name));
+        let version = window.find("about-version").label().unwrap().to_owned();
+        assert!(version.contains(info.version), "{version}");
+        let license = window.find("about-license").label().unwrap().to_owned();
+        assert!(license.contains(info.license), "{license}");
+        let build = window.find("about-build").label().unwrap().to_owned();
+        assert!(build.contains(info.commit), "{build}");
+        let texts = window_texts(window);
+        assert!(texts.iter().any(|text| text == info.name), "{texts:?}");
+        assert_eq!(window.find("update-toggle").label(), Some("Update checks: Off"));
+        assert!(is_disabled(window, "check-updates"));
+        assert_eq!(
+            window.find("update-status").label(),
+            Some("Update checks are off")
+        );
+        window.click("update-toggle", cx);
+    })
+    .unwrap();
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(paths.settings_file()).unwrap()).unwrap();
+    assert_eq!(saved["update_checks"], json!(true));
+    assert_eq!(saved["future_setting"], json!({"enabled": true}));
+
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("update-toggle").label(), Some("Update checks: On"));
+        assert!(!is_disabled(window, "check-updates"));
+        assert_eq!(window.find("update-status").label(), Some("Not checked yet"));
+        window.click("check-updates", cx);
+    })
+    .unwrap();
+    assert_eq!(calls.get(), 1);
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        let status = window.find("update-status").label().unwrap().to_owned();
+        assert!(status.contains("9.9.9"), "{status}");
+        assert!(status.contains("Update available"), "{status}");
+        window.click("about-back", cx);
+    })
+    .unwrap();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("about-page").is_none());
+        assert!(window.find("notes-app").visible());
+    })
+    .unwrap();
+
+    // The registry action is the menu/palette entry for the same check.
+    cx.dispatch_action(window_handle, actions::CheckUpdates);
+    assert_eq!(calls.get(), 2);
+}
+
+#[gpui_kit::test]
+fn settings_updates_preserve_unknown_keys(cx: &mut TestAppContext) {
+    let dir = TempDir::new("settings-merge");
+    let paths = AppPaths::from_root(dir.path());
+    std::fs::write(
+        paths.settings_file(),
+        r#"{"theme":"light","future_setting":{"enabled":true},"count":3}"#,
+    )
+    .unwrap();
+    let (handle, _view) = open_app(cx, paths.clone());
+    let window_handle = handle.into();
+
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("toggle-theme", cx);
+    })
+    .unwrap();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("toggle-language", cx);
+    })
+    .unwrap();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-about", cx);
+    })
+    .unwrap();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("update-toggle", cx);
+    })
+    .unwrap();
+
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(paths.settings_file()).unwrap()).unwrap();
+    assert_eq!(saved["theme"], json!("dark"));
+    assert_eq!(saved["language"], json!("zh"));
+    assert_eq!(saved["update_checks"], json!(true));
+    assert_eq!(saved["future_setting"], json!({"enabled": true}));
+    assert_eq!(saved["count"], json!(3));
+}
+
+#[test]
+fn localized_menus_use_i18n_titles_and_labels() {
+    let titles = actions::MenuTitles {
+        edit: i18n::text(Language::Chinese, i18n::Text::MenuEdit).to_owned(),
+        view: i18n::text(Language::Chinese, i18n::Text::MenuView).to_owned(),
+        help: i18n::text(Language::Chinese, i18n::Text::MenuHelp).to_owned(),
+    };
+    let menus = actions::menus_with("demo", &titles, &|def| {
+        i18n::action_label(Language::Chinese, def.id)
+            .unwrap_or(def.label)
+            .to_owned()
+    });
+    let labels = |menu_index: usize| -> Vec<String> {
+        menus[menu_index]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action { name, .. } => Some(name.to_string()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(labels(0), vec!["新建笔记", "切换主题", "退出"]);
+    assert_eq!(menus[1].name, "编辑");
+    assert_eq!(labels(1), vec!["撤销", "重做", "删除笔记"]);
+    assert_eq!(menus[2].name, "视图");
+    assert_eq!(
+        labels(2),
+        vec!["命令面板", "关闭命令面板", "键盘快捷键", "切换语言"]
+    );
+    assert_eq!(menus[3].name, "帮助");
+    assert_eq!(labels(3), vec!["关于", "检查更新"]);
 }

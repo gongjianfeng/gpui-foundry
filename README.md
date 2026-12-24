@@ -12,7 +12,10 @@ the headless `core` crate's reversible edits and atomic file I/O.
 {% if preset != "minimal" %}
 This project was generated with the **standard** preset. On top of minimal it
 adds a command palette driven by the same action registry, a keybindings
-settings page whose overrides persist to `prefs.json`, and the standard
+settings page whose overrides persist to `prefs.json`, undo/redo over the
+core reversible edits, an English/Simplified Chinese interface whose choice
+persists in `settings.json`, and an About page with opt-in update checks
+(off by default, no network transport bundled). It also ships the standard
 quality toolchain: `cargo machete`, `cargo deny check` (`deny.toml`),
 `gitleaks` (`.gitleaks.toml`), `lefthook` Git hooks and local `sccache`
 (`.cargo/config.toml`). `mise run check` runs all of them.
@@ -65,7 +68,9 @@ Notes and settings live in the per-user data directory
 `$XDG_DATA_HOME/{{project-name}}` on Linux). Set `APP_DATA_DIR` to override it.
 {% if preset != "minimal" %}
 Shortcut overrides live in `prefs.json` next to `settings.json`; unknown keys
-are preserved.
+in both files are preserved on save. The interface language (`language`) and
+the update-check preference (`update_checks`, off unless set to `true`) live
+in `settings.json`.
 {% endif %}
 
 ## Project layout
@@ -75,7 +80,7 @@ crates/
   core/   # no GPUI: domain model, reversible Edit, atomic fsio, paths, notes JSON store
   app/    # gpui-kit window: lib + thin main; actions, app, theme, settings, notes, error_page, assets
 {% if preset != "minimal" %}
-           # + palette (command palette) and keybindings (shortcut overrides + settings page)
+           # + palette, keybindings, history (undo/redo), i18n and about (About + update checks)
 deny.toml / .gitleaks.toml / lefthook.yml / .cargo/config.toml   # standard toolchain
 {% endif %}
 docs/     # ADRs, architecture, GPUI lessons, upgrade guide
@@ -87,7 +92,9 @@ the app adds a second binary, `tests/screens.rs`, for offscreen screenshots. The
 app's `it` tests run on GPUI's `TestPlatform` (no display server or GPU) and
 cover window interactions, persistence and the error page{% if preset != "minimal" %};
 `tests/standard.rs` additionally covers the command palette, keybindings
-persistence and the WCAG AA theme{% endif %}.
+persistence, undo/redo against core edits, language switching, the About page
+and default-off update checks, unknown-key preservation and the WCAG AA
+theme{% endif %}.
 
 The `screens` target renders the notes window in light and dark through
 `HeadlessAppContext` + `current_headless_renderer()` (Mesa lavapipe in the

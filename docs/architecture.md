@@ -14,6 +14,9 @@ crates/core (app_core, no GPUI)            crates/app (lib `app` + thin main)
 {% if preset != "minimal" %}
                                              palette    command palette over the registry
                                              keybindings shortcut overrides in prefs.json
+                                             history    undo/redo stacks of core Edit inverses
+                                             i18n       English / Simplified Chinese text
+                                             about      About metadata + opt-in update checks
 {% endif %}
 ```
 
@@ -50,8 +53,11 @@ by the explicit lib name `app_core`; `core` never depends on `app` or GPUI
   `app.rs` for the concrete action types in the `notes` namespace.
 {% if preset != "minimal" %}
   Standard adds `OpenPalette` (`secondary-shift-p`), `ClosePalette`
-  (`escape`) and `OpenKeybindings` (`secondary-,`) to the same registry; they
-  feed the View menu, the palette, the settings page and the keymap.
+  (`escape`), `OpenKeybindings` (`secondary-,`), `Undo` (`secondary-z`),
+  `Redo` (`secondary-shift-z`), `ToggleLanguage`, `OpenAbout` and
+  `CheckUpdates` to the same registry; they feed the Edit/View/Help menus, the
+  palette, the settings page, header buttons and the keymap. Actions without a
+  shortcut (menu/button-only entries) simply carry `keys: &[]`.
 - **Palette**: `palette.rs` wraps gpui-kit's `Command` component. `app.rs`
   builds `PaletteEntry` values from `ACTIONS` and passes confirm/cancel
   callbacks that close the overlay and restore focus. `Command` filters by
@@ -65,10 +71,35 @@ by the explicit lib name `app_core`; `core` never depends on `app` or GPUI
   an action), and calls `actions::apply_overrides` to append the new binding
   and `Unbind` the stale keys. The prompt captures `secondary-` for the
   platform's secondary modifier so saved bindings stay portable.
+- **Undo/redo**: `NotesModel` returns the inverse `app_core::edit::Edit` from
+  every mutation (`create`, `update`, `delete`) and exposes `apply_edit` for
+  replaying raw edits. `history::History` keeps undo/redo stacks of those
+  inverses: undo applies the popped inverse through `apply_edit` and pushes
+  the returned inverse onto the redo stack (redo does the reverse). Any new
+  edit clears redo; a failed apply leaves the stacks untouched. The header
+  Undo/Redo buttons, the Edit menu, the palette and the shortcuts all dispatch
+  the same registry actions, and `app.rs` reloads the inputs from the model
+  after each step so the UI matches the persisted core document.
+- **i18n**: `i18n.rs` defines `Language` (`en` default, `zh`), static UI text
+  keys and localized action labels/sentences. `app.rs` stores the choice under
+  `language` in `settings.json`, feeds `actions::menus_with` (localized menu
+  titles and item labels), the palette labels, keybindings page labels and the
+  About page, and resets input placeholders on switch. Unknown or missing
+  values fall back to English.
+- **About and update checks**: `about.rs` bundles the app name (`APP_ID`),
+  version, license and optional build commit (`BUILD_COMMIT` at compile time,
+  `dev` otherwise). Update checks are off by default: the `update_checks` key
+  is absent until the user enables the toggle on the About page, and
+  `UpdateState::check` never calls its `UpdateFetcher` while disabled. The
+  bundled `NoNetworkFetcher` stays offline; `AppView::with_update_fetcher`
+  injects a fake fetcher in tests. `update-status` reports available,
+  up-to-date, failed or disabled states.
 {% endif %}
-- **Settings**: stored as a JSON object; this version reads `theme`
-  (`system` / `light` / `dark`) and writes only that key, so unknown keys from
-  newer versions survive a save.
+- **Settings**: stored as a JSON object; this version reads and writes
+  `theme` (`system` / `light` / `dark`){% if preset != "minimal" %},
+  `language` (`en` / `zh`) and `update_checks` (boolean){% endif %}. Whole
+  objects are read and written back, so unknown keys from newer versions
+  survive a save.
 - **Assets**: `AppAssets` implements `AssetSource`, serves `theme.json` and
   `icon.svg` from memory, and delegates all other paths to gpui-kit's bundled
   icons. It is registered once in `app::run` via `.with_assets(...)`.
@@ -83,7 +114,9 @@ by the explicit lib name `app_core`; `core` never depends on `app` or GPUI
 `~/.local/share/<id>` on Linux, `%APPDATA%\<id>` on Windows. `APP_DATA_DIR`
 overrides it for tests and portable runs. `notes.json` and `settings.json`
 live there{% if preset != "minimal" %}, along with `prefs.json` (keybinding
-overrides){% endif %}.
+overrides){% endif %}. `settings.json` holds the theme preference, the
+interface language and the update-check preference, and preserves any keys it
+does not recognise.
 
 ## Testing layout
 
@@ -103,16 +136,28 @@ overrides){% endif %}.
   come from `AppAssets`. On macOS it prints a skip reason and passes; with `CI`
   set and no renderer it fails instead of skipping.
 - Unit tests in each module cover its pure pieces (contrast, hex parsing,
-  settings key preservation, registry uniqueness, asset lookup, model
-  rollback{% if preset != "minimal" %}, keybinding override persistence and
-  captured-keystroke mapping{% endif %}).
+  settings key preservation and generic `set`, registry uniqueness, asset
+  lookup, model inverses and rollback{% if preset != "minimal" %},
+  keybinding override persistence, captured-keystroke mapping, history stacks,
+  i18n completeness and update-check state{% endif %}).
 {% if preset != "minimal" %}
 - `crates/app/tests/standard.rs` (included from `tests/it.rs`) covers the
   palette (shortcut open, registry rows and key hints, filtering, Enter and
   click execution, close action and Escape), the keybindings page (rebind,
   capture cancel, reset, unknown-key preservation, runtime shortcut
   replacement, persisted override after a fresh app context, palette hint
-  update) and the WCAG AA contrast ratios of both palettes.
+  update), undo/redo (shortcut, buttons and action dispatch restore the exact
+  core `Edit` document states for update/create/delete and clear redo on new
+  edits), language switching (default English, localized notes/kb/palette/About
+  UI, persisted across restart, unknown keys kept), the About page and update
+  checks (metadata, default off where the fetcher is never called, opt-in
+  persistence with an injected fake fetcher) and the WCAG AA contrast ratios
+  of both palettes.
+- Module unit tests cover `history` (undo/redo round trips, redo clearing,
+  failed applies), `i18n` (language parsing, every key and action translated in
+  both languages, template substitution) and `about` (default-off state,
+  disabled checks never fetch, available/current/failed results, version
+  comparison and crate metadata).
 - Standard/full gates: `mise run check` adds `cargo machete`,
   `cargo deny check` (`deny.toml`), `gitleaks dir` (`.gitleaks.toml`) and
   `lefthook validate`; `.cargo/config.toml` enables `sccache`. `lefthook.yml`

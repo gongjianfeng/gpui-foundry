@@ -21,6 +21,11 @@ gpui_kit::actions!(
         OpenPalette,
         ClosePalette,
         OpenKeybindings,
+        Undo,
+        Redo,
+        ToggleLanguage,
+        OpenAbout,
+        CheckUpdates,
         {% endif %}
     ]
 );
@@ -40,6 +45,16 @@ pub const OPEN_PALETTE: &str = "open-palette";
 pub const CLOSE_PALETTE: &str = "close-palette";
 /// Identifier of the "Keyboard Shortcuts" action.
 pub const OPEN_KEYBINDINGS: &str = "open-keybindings";
+/// Identifier of the "Undo" action.
+pub const UNDO: &str = "undo";
+/// Identifier of the "Redo" action.
+pub const REDO: &str = "redo";
+/// Identifier of the "Switch Language" action.
+pub const TOGGLE_LANGUAGE: &str = "toggle-language";
+/// Identifier of the "About" action.
+pub const OPEN_ABOUT: &str = "open-about";
+/// Identifier of the "Check for Updates" action.
+pub const CHECK_UPDATES: &str = "check-updates";
 {% endif %}
 
 /// One action's metadata.
@@ -110,6 +125,41 @@ pub const ACTIONS: &[ActionDef] = &[
         keys: &["secondary-,"],
         icon: "keyboard",
     },
+    ActionDef {
+        id: UNDO,
+        label: "Undo",
+        sentence: "Undo the last change",
+        keys: &["secondary-z"],
+        icon: "undo-2",
+    },
+    ActionDef {
+        id: REDO,
+        label: "Redo",
+        sentence: "Redo the last undone change",
+        keys: &["secondary-shift-z"],
+        icon: "redo-2",
+    },
+    ActionDef {
+        id: TOGGLE_LANGUAGE,
+        label: "Switch Language",
+        sentence: "Switch the interface language",
+        keys: &[],
+        icon: "languages",
+    },
+    ActionDef {
+        id: OPEN_ABOUT,
+        label: "About",
+        sentence: "Open the About page",
+        keys: &[],
+        icon: "info",
+    },
+    ActionDef {
+        id: CHECK_UPDATES,
+        label: "Check for Updates",
+        sentence: "Check for application updates",
+        keys: &[],
+        icon: "refresh-cw",
+    },
     {% endif %}
 ];
 
@@ -148,6 +198,11 @@ pub fn action_for(id: &str) -> Option<Box<dyn Action>> {
         OPEN_PALETTE => Some(Box::new(OpenPalette)),
         CLOSE_PALETTE => Some(Box::new(ClosePalette)),
         OPEN_KEYBINDINGS => Some(Box::new(OpenKeybindings)),
+        UNDO => Some(Box::new(Undo)),
+        REDO => Some(Box::new(Redo)),
+        TOGGLE_LANGUAGE => Some(Box::new(ToggleLanguage)),
+        OPEN_ABOUT => Some(Box::new(OpenAbout)),
+        CHECK_UPDATES => Some(Box::new(CheckUpdates)),
         {% endif %}
         _ => None,
     }
@@ -250,14 +305,45 @@ pub fn register_with_overrides(cx: &mut App, app_name: &str, overrides: &KeyOver
 }
 {% endif %}
 
-/// Builds the application menu from the registry.
+/// Titles of the built-in menus, supplied by the caller so the interface
+/// language can localize them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuTitles {
+    /// Title of the Edit menu.
+    pub edit: String,
+    /// Title of the View menu (standard/full).
+    pub view: String,
+    /// Title of the Help menu (standard/full).
+    pub help: String,
+}
+
+impl Default for MenuTitles {
+    fn default() -> Self {
+        Self {
+            edit: "Edit".to_owned(),
+            view: "View".to_owned(),
+            help: "Help".to_owned(),
+        }
+    }
+}
+
+/// Builds the application menu from the registry with caller-supplied titles
+/// and item labels.
+///
+/// `label` maps each [`ActionDef`] to the text shown for its menu item, which
+/// lets standard/full localize the menu through the i18n module. [`menus`]
+/// uses the English defaults.
 #[must_use]
-pub fn menus(app_name: &str) -> Vec<Menu> {
+pub fn menus_with(
+    app_name: &str,
+    titles: &MenuTitles,
+    label: &dyn Fn(&ActionDef) -> String,
+) -> Vec<Menu> {
     let item = |id: &str| -> Option<MenuItem> {
         let def = def(id)?;
         let action = action_for(id)?;
         Some(MenuItem::Action {
-            name: def.label.into(),
+            name: label(def).into(),
             action,
             os_action: None,
             checked: false,
@@ -270,22 +356,45 @@ pub fn menus(app_name: &str) -> Vec<Menu> {
                 .into_iter()
                 .flatten(),
         ),
-        Menu::new("Edit").items([item(DELETE_NOTE)].into_iter().flatten()),
+        Menu::new(titles.edit.clone()).items(
+            [
+                {% if preset != "minimal" %}
+                item(UNDO),
+                item(REDO),
+                Some(MenuItem::separator()),
+                {% endif %}
+                item(DELETE_NOTE),
+            ]
+            .into_iter()
+            .flatten(),
+        ),
     ];
     {% if preset != "minimal" %}
     let mut menus = menus;
-    menus.push(Menu::new("View").items(
+    menus.push(Menu::new(titles.view.clone()).items(
         [
             item(OPEN_PALETTE),
             item(CLOSE_PALETTE),
             Some(MenuItem::separator()),
             item(OPEN_KEYBINDINGS),
+            item(TOGGLE_LANGUAGE),
         ]
         .into_iter()
         .flatten(),
     ));
+    menus.push(Menu::new(titles.help.clone()).items(
+        [item(OPEN_ABOUT), item(CHECK_UPDATES)]
+            .into_iter()
+            .flatten(),
+    ));
     {% endif %}
     menus
+}
+
+/// Builds the application menu from the registry with English labels.
+#[must_use]
+pub fn menus(app_name: &str) -> Vec<Menu> {
+    menus_with(app_name, &MenuTitles::default(), &|def| def.label.to_owned())
 }
 
 /// Registers key bindings and application menus for `app_name`.
@@ -320,7 +429,6 @@ mod tests {
             assert!(!def.label.is_empty(), "{} has a label", def.id);
             assert!(!def.sentence.is_empty(), "{} has a sentence", def.id);
             assert!(!def.icon.is_empty(), "{} has an icon", def.id);
-            assert!(!def.keys.is_empty(), "{} has keys", def.id);
             assert!(action_for(def.id).is_some(), "{} has an action", def.id);
         }
     }
@@ -336,7 +444,7 @@ mod tests {
     fn menus_are_built_from_the_registry() {
         let menus = menus("demo");
         {% if preset != "minimal" %}
-        assert_eq!(menus.len(), 3);
+        assert_eq!(menus.len(), 4);
         {% else %}
         assert_eq!(menus.len(), 2);
         {% endif %}
@@ -350,6 +458,20 @@ mod tests {
             })
             .collect();
         assert_eq!(file_labels, vec!["New Note", "Toggle Theme", "Quit"]);
+        assert_eq!(menus[1].name, "Edit");
+        let edit_labels: Vec<_> = menus[1]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action { name, .. } => Some(name.to_string()),
+                _ => None,
+            })
+            .collect();
+        {% if preset != "minimal" %}
+        assert_eq!(edit_labels, vec!["Undo", "Redo", "Delete Note"]);
+        {% else %}
+        assert_eq!(edit_labels, vec!["Delete Note"]);
+        {% endif %}
         {% if preset != "minimal" %}
         assert_eq!(menus[2].name, "View");
         let view_labels: Vec<_> = menus[2]
@@ -362,8 +484,48 @@ mod tests {
             .collect();
         assert_eq!(
             view_labels,
-            vec!["Command Palette", "Close Command Palette", "Keyboard Shortcuts"]
+            vec![
+                "Command Palette",
+                "Close Command Palette",
+                "Keyboard Shortcuts",
+                "Switch Language"
+            ]
         );
+        assert_eq!(menus[3].name, "Help");
+        let help_labels: Vec<_> = menus[3]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action { name, .. } => Some(name.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(help_labels, vec!["About", "Check for Updates"]);
+        {% endif %}
+    }
+
+    #[test]
+    fn menus_with_uses_caller_titles_and_labels() {
+        let titles = MenuTitles {
+            edit: "Edition".to_owned(),
+            view: "Affichage".to_owned(),
+            help: "Aide".to_owned(),
+        };
+        let menus = menus_with("demo", &titles, &|def| format!("{}!", def.label));
+        assert_eq!(menus[0].name, "demo");
+        assert_eq!(menus[1].name, "Edition");
+        let first: Vec<_> = menus[1]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action { name, .. } => Some(name.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(first.iter().all(|name| name.ends_with('!')));
+        {% if preset != "minimal" %}
+        assert_eq!(menus[2].name, "Affichage");
+        assert_eq!(menus[3].name, "Aide");
         {% endif %}
     }
 }

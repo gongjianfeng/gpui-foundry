@@ -25,20 +25,31 @@ This is the primary guide for everyone working here, humans and coding agents.
   renderer fails the test instead of skipping.
 - All file writes go through `app_core::fsio` (temporary file + sync + rename)
   and its injectable faults. Domain mutations are `app_core::edit::Edit`
-  values whose `apply` returns the inverse edit (used for undo/redo and for
-  rolling back failed saves).
+  values whose `apply` returns the inverse edit; `NotesModel` returns that
+  inverse from every mutation, standard/full keep them in a `History` for
+  undo/redo, and failed saves roll back with the same inverse.
 - Actions live in the registry in `crates/app/src/actions.rs`
   (id / label / sentence / keys / icon). Key bindings, menus, tooltips, the
   command palette and the keybindings settings page are derived from it — add
   an action there first.
 {% if preset != "minimal" %}
-- Standard/full add two app modules: `palette.rs` (the command palette over
-  the registry) and `keybindings.rs` (shortcut overrides stored under
-  `keybindings` in `prefs.json`, preserving unknown keys). Overrides are
-  applied to the keymap through `actions::apply_overrides`. `mise run check`
-  also runs `cargo machete`, `cargo deny check`, `gitleaks` and
-  `lefthook validate`; install the Git hooks once with
-  `mise exec -- lefthook install`.
+- Standard/full add five app modules: `palette.rs` (the command palette over
+  the registry), `keybindings.rs` (shortcut overrides stored under
+  `keybindings` in `prefs.json`, preserving unknown keys), `history.rs`
+  (undo/redo stacks of core inverse edits), `i18n.rs` (English / Simplified
+  Chinese text and action translations, stored under `language` in
+  `settings.json`) and `about.rs` (About metadata plus opt-in update checks
+  stored under `update_checks`, off by default; tests inject an
+  `UpdateFetcher`). Overrides are applied to the keymap through
+  `actions::apply_overrides`. `mise run check` also runs `cargo machete`,
+  `cargo deny check`, `gitleaks` and `lefthook validate`; install the Git
+  hooks once with `mise exec -- lefthook install`.
+- `settings.json` keeps unknown keys: `Settings` edits a JSON object and
+  writes it back whole, so keys written by newer versions survive. The
+  language and update-check preferences are stored the same way.
+- Update checks never touch the network by default: `NoNetworkFetcher` is the
+  bundled `UpdateFetcher`, and `UpdateState` does not call any fetcher while
+  the preference is off.
 {% endif %}
 - Before changing GPUI-facing code, read [docs/lessons.md](docs/lessons.md).
 
@@ -75,7 +86,10 @@ mise exec -- lefthook install   # optional: pre-commit, commit-msg and pre-push 
 {% if preset != "minimal" %}
 | `crates/app/src/palette.rs` | Command palette overlay over the action registry. |
 | `crates/app/src/keybindings.rs` | Shortcut overrides in `prefs.json` and the keybindings settings page. |
-| `crates/app/tests/standard.rs` | Interaction tests for the palette, keybindings and WCAG AA theme. |
+| `crates/app/src/history.rs` | Undo/redo stacks over core `Edit` inverses. |
+| `crates/app/src/i18n.rs` | Interface languages (English / Simplified Chinese) and action translations. |
+| `crates/app/src/about.rs` | About page metadata and opt-in, offline-by-default update checks. |
+| `crates/app/tests/standard.rs` | Interaction tests for the palette, keybindings, undo/redo, i18n, About/update checks, unknown-key preservation and WCAG AA theme. |
 {% endif %}
 | `crates/app/assets/` | `theme.json`, `icon.svg` served by `AppAssets`. |
 | `crates/*/tests/it.rs` | The single integration test binary per crate. |
@@ -140,11 +154,13 @@ harmless in a generated project.
 - Standard/full files are pruned in `minimal` through
   `[conditional.'preset == "minimal"'] ignore`: `.cargo/config.toml`,
   `.gitleaks.toml`, `deny.toml`, `lefthook.yml`, `tools/check-commit-msg.sh`,
-  `crates/app/src/keybindings.rs`, `crates/app/src/palette.rs` and
-  `crates/app/tests/standard.rs`. Content conditionals in shared files cover
-  the extra `mise.toml` tools/check steps, the new registry actions, the
-  palette/keybindings wiring in `app.rs`/`lib.rs` and the standard CI lint
-  step in `.github/workflows/ci.yml`.
+  `crates/app/src/about.rs`, `crates/app/src/history.rs`,
+  `crates/app/src/i18n.rs`, `crates/app/src/keybindings.rs`,
+  `crates/app/src/palette.rs` and `crates/app/tests/standard.rs`. Content
+  conditionals in shared files cover the extra `mise.toml` tools/check steps,
+  the standard registry actions, the standard module wiring in
+  `app.rs`/`lib.rs` and the standard CI lint step in
+  `.github/workflows/ci.yml`.
 - Template self-check: `cargo install cargo-generate --locked --version 0.26.1`
   once, then `mise run templates-check` (all three presets, full gate:
   file tree + fmt, taplo, typos, standard gates, clippy, nextest, build) or

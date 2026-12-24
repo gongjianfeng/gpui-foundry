@@ -36,6 +36,9 @@ ignore = []
 ignore = [
   ".cargo/config.toml",
   ".gitleaks.toml",
+  "crates/app/src/about.rs",
+  "crates/app/src/history.rs",
+  "crates/app/src/i18n.rs",
   "crates/app/src/keybindings.rs",
   "crates/app/src/palette.rs",
   "crates/app/tests/standard.rs",
