@@ -2,15 +2,23 @@
 
 A small desktop notes app built with [gpui-kit](https://gpui-kit.com) 1.1.0 and
 stable Rust 1.100.1. It is generated from the gpui-foundry template
-(`cargo generate --git <template-repo> -n my-app -d preset=minimal`).
+(`cargo generate --git <template-repo> -n my-app -d preset=minimal|standard|full`).
 
 Minimal is a runnable skeleton, not a demo gallery: one window, light/dark
 theme, a global action registry, persisted settings, an error page, and a
 notes-like business layer (local JSON list with create/edit/delete) built on
 the headless `core` crate's reversible edits and atomic file I/O.
 
+The template has three presets, chosen at generation time with
+`-d preset=<name>`: **minimal** (default, the skeleton above), **standard**
+(adds the command palette, keybindings settings page, undo/redo, i18n,
+approved screenshot regression, About/update checks and single instance +
+`app://` URLs) and **full** (standard plus the release toolchain and room for
+later ecosystem modules). See [docs/features.md](docs/features.md) for the
+full comparison.
+
 {% if preset != "minimal" %}
-This project was generated with the **standard** preset. On top of minimal it
+This project was generated with the **standard or full** preset. On top of minimal it
 adds a command palette driven by the same action registry, a keybindings
 settings page whose overrides persist to `prefs.json`, undo/redo over the
 core reversible edits, an English/Simplified Chinese interface whose choice
@@ -60,14 +68,21 @@ before sending changes.
 | `mise run quick` | Fast gate: `cargo fmt --check`, clippy `-D warnings`, nextest. |
 | `mise run check` | Full gate, identical to CI: fmt, taplo, typos, clippy, nextest, build{% if preset != "minimal" %}, plus `cargo machete`, `cargo deny check`, `gitleaks` and `lefthook validate`{% endif %}. |
 | `mise run screens` | Render light/dark PNG files offscreen in a Linux container (needs Docker, native arch); standard/full compare approved baselines, `mise run screens -- update` approves. |
+| `mise run shot` | Deterministic PNG previews through `gpui_kit::driver` in `target/shots/` (local preview only; never a baseline; skips in CI or without a desktop session). |
+| `mise run perf` | Startup / key / click / screenshot latency baseline in `target/perf/baseline.txt` (local only; skips in CI or without a desktop session). |
 {% if preset != "minimal" %}
 | `mise exec -- lefthook install` | Install the pre-commit (fmt + gitleaks), commit-msg (conventional commits) and pre-push (nextest `prepush`) hooks. |
 {% endif %}
 | `APP_DATA_DIR=/tmp/notes mise run app` | Run against a disposable data directory. |
+| `APP_THEME=dark APP_DRY_RUN=1 mise run app` | Override the start-up theme and run without writing any file. |
 
 Notes and settings live in the per-user data directory
 (`~/Library/Application Support/{{project-name}}` on macOS,
 `$XDG_DATA_HOME/{{project-name}}` on Linux). Set `APP_DATA_DIR` to override it.
+`APP_THEME=light|dark|system` overrides the theme for the first frame without
+rewriting `settings.json`; `APP_DRY_RUN=1` (or `true`/`yes`/`on`) keeps every
+mutation in memory, writes nothing and logs `[dry-run] <Action>` lines to
+stderr. See [docs/features.md](docs/features.md) for the full hook table.
 {% if preset != "minimal" %}
 Shortcut overrides live in `prefs.json` next to `settings.json`; unknown keys
 in both files are preserved on save. The interface language (`language`) and
@@ -109,8 +124,9 @@ crates/
           #   deep_link (app:// parsing) and instance (single-instance glue + inbox)
 deny.toml / .gitleaks.toml / lefthook.yml / .cargo/config.toml   # standard toolchain
 {% endif %}
-docs/     # ADRs, architecture, GPUI lessons, upgrade guide
-tools/    # rename.sh; screens.sh + screens/Dockerfile (Linux screenshot container){% if preset != "minimal" %}; check-commit-msg.sh{% endif %}
+docs/     # ADRs, architecture, features, GPUI lessons, upgrade guide
+tools/    # rename.sh; shot.sh + perf.sh + driver-common.sh (driver previews/perf);
+          # screens.sh + screens/Dockerfile (Linux screenshot container){% if preset != "minimal" %}; check-commit-msg.sh{% endif %}
 ```
 
 Every crate has one integration test binary (`tests/it.rs`, `autotests = false`);
@@ -139,6 +155,19 @@ compare them against the approved PNGs in `crates/app/tests/screens/linux/`
 artifact when you have no Docker. Review every changed PNG by hand before
 committing it. A local run without `CI` never compares or rewrites baselines.
 
+### Local previews and perf (`shot` / `perf`)
+
+`mise run shot` builds the app with its opt-in `driver` cargo feature, launches
+the real debug app with a seeded temporary `APP_DATA_DIR`, and captures
+deterministic PNGs through `gpui_kit::driver` into `target/shots/` (`main`;
+standard/full also capture `palette` and `settings`; pass screen names like
+`mise run shot -- palette` to pick). `mise run perf` uses the same harness to
+report `startup_ms`, `key_ms`, `click_ms` and `screenshot_ms` (median / min /
+max) into `target/perf/baseline.txt`. Both print a skip reason and exit 0 when
+`CI` is set or no desktop session is available, so they never block CI. They
+render on the host (Metal on macOS) and are **not** pixel baselines: use
+`mise run screens` to compare and approve baselines.
+
 ## Rename
 
 `cargo generate` already renders the project name. To rename the generated
@@ -148,7 +177,7 @@ project later:
 ./tools/rename.sh my-new-name
 ```
 
-## Agent support
+## Agent support and documentation
 
 This project ships [AGENTS.md](AGENTS.md) with house rules, commands and
 architecture notes; [CLAUDE.md](CLAUDE.md) simply points to it. Install the
@@ -158,6 +187,23 @@ copying docs by hand:
 ```sh
 npx skills add longbridge/gpui-kit
 ```
+
+Documentation in this repository:
+
+- [docs/features.md](docs/features.md) — preset comparison, module list,
+  features, commands and environment hooks.
+- [docs/architecture.md](docs/architecture.md) — layering, data flow, UI,
+  persistence, previews and testing layout.
+- [docs/lessons.md](docs/lessons.md) — GPUI / gpui-kit pitfalls and workarounds.
+- [docs/upgrading.md](docs/upgrading.md) — the weekly Renovate gpui-kit upgrade
+  routine and the 0.x → 1.x checklist.
+- [docs/adr/](docs/adr/README.md) — architecture decision records.
+
+`gpui-kit` is pinned exactly (`=1.1.0`) and `Cargo.lock` is committed. Renovate
+(`.github/renovate.json`) opens one upgrade PR every Monday (UTC) with the
+release notes excerpt and a checklist; PRs are never merged automatically. Run
+`mise run check` and `mise run screens` before merging, and record breaks in
+`docs/lessons.md` / `docs/upgrading.md`.
 
 ## Optional CLI
 

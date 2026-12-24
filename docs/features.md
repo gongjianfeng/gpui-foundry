@@ -1,0 +1,130 @@
+# Features
+
+What this project contains, how the three presets differ, and which command to
+run for what. New to the project? Start with [SETUP.md](../SETUP.md) and
+[AGENTS.md](../AGENTS.md).
+
+## Preset
+
+This project was generated with the **{% if preset == "minimal" %}minimal{% elsif preset == "standard" %}standard{% else %}full{% endif %}** preset.
+The template (`cargo generate --git <template-repo> -n my-app -d preset=...`)
+writes only the files of the chosen tier; modules are never switched on at
+runtime.
+
+| Preset | Includes | Toolchain | Good for |
+| --- | --- | --- | --- |
+| `minimal` (default) | One window, light/dark theme, global action registry, settings persistence, error page, notes-like sample (local JSON: list, create/edit/delete, persisted via core `Edit` + `fsio`), tests, CI, screenshot smoke | mise, rustfmt, clippy, cargo-nextest, typos, taplo | Small tools, learning, quick prototypes |
+| `standard` | minimal + command palette, keybindings settings page, undo/redo UI, i18n (English / Simplified Chinese), approved screenshot regression, About page with opt-in update checks, single instance + `app://` URL scheme | + cargo-deny, cargo-machete, gitleaks, sccache, lefthook | Desktop apps you plan to ship |
+| `full` | standard + the release toolchain (`cargo-dist`, `cargo-about`, release workflows); the P3 ecosystem modules (QA tools, fuzz, auto-update, tray, webview, wasm) are reserved for later iterations | + release tools | Product-level projects |
+
+`crates/cli` is optional and never generated in any preset; see
+[AGENTS.md](../AGENTS.md) for how to add one that shares `core`.
+Windows is **experimental** and not covered by CI.
+
+## Modules in this project
+
+### `crates/core` (no GPUI)
+- `domain` — `Note`, `NoteId`, `NotesDocument`.
+- `edit` — reversible `Edit` operations; `apply` returns the inverse edit.
+- `fsio` — atomic writes (temporary file + sync + rename) with injectable
+  full-disk, I/O and slow-disk faults.
+- `paths` — per-user data directory (`APP_DATA_DIR` override) and file names.
+- `notes` — `NotesStore`: load/save `notes.json` and apply edits with rollback;
+  a dry-run store applies edits in memory without writing.
+{% if preset != "minimal" %}
+- `single_instance` — Unix-domain-socket hand-off for a single running instance.
+{% endif %}
+
+### `crates/app`
+- `actions` — global action registry (`id / label / sentence / keys / icon`);
+  key bindings, menus, tooltips, the palette and the keybindings page all
+  derive from it.
+- `app` — root view, window setup, action handlers and module wiring.
+- `assets` — embedded `theme.json` and `icon.svg` over the bundled gpui-kit
+  icons.
+- `env` — `APP_THEME` and `APP_DRY_RUN` hooks.
+- `error_page` — fallback view shown when `notes.json` cannot load, with Retry.
+- `notes` — `NotesModel`: selection and mutations persisted through core.
+- `settings` — `settings.json` (theme preference) preserving unknown keys.
+- `theme` — light/dark palettes with WCAG AA contrast tests.
+{% if preset != "minimal" %}
+- `about` — About metadata and opt-in update checks (off by default, offline).
+- `deep_link` — `app://note/<id>` and `app://new?title=..&body=..` parsing.
+- `history` — undo/redo stacks over core inverse edits.
+- `i18n` — English / Simplified Chinese text and action translations.
+- `instance` — single-instance start-up glue and the inbox for forwarded
+  launches.
+- `keybindings` — shortcut overrides in `prefs.json` and the keybindings page.
+- `palette` — command palette over the action registry.
+{% endif %}
+
+## Features
+
+- One runnable notes window with create, edit, delete and persistence on every
+  change (atomic writes, rollback when a save fails).
+- Light and dark palettes loaded from `assets/theme.json`, meeting WCAG AA
+  contrast, following the system appearance unless overridden.
+- Global action registry driving bindings, menus, tooltips and buttons.
+- Error page with Retry when `notes.json` is corrupt.
+- Settings persistence that keeps unknown keys from newer versions.
+{% if preset != "minimal" %}
+- Command palette over the action registry with keyboard hints.
+- Keybindings settings page: rebind or reset shortcuts; overrides persist to
+  `prefs.json` and unknown keys survive.
+- Undo/redo for every note edit (including deletes and `app://` creations).
+- English / Simplified Chinese interface, with localized menus and actions.
+- About page; update checks are off by default and never touch the network.
+- Single-instance hand-off over a Unix socket and the `app://` URL scheme
+  (registering the scheme with the OS is out of scope).
+- Approved screenshot regression for `notes`, `palette` and `settings` in
+  light and dark, compared only on the Linux container renderer.
+{% endif %}
+- Agent feedback loop: deterministic driver previews (`mise run shot`), a
+  startup/action latency baseline (`mise run perf`), and dry-run environment
+  hooks (`APP_DRY_RUN=1`).
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `mise run app` | Run the desktop window. |
+| `mise run quick` | Fast gate: `cargo fmt --check`, clippy `-D warnings`, nextest. |
+| `mise run check` | Full gate, identical to CI: fmt, taplo, typos, clippy, nextest, build{% if preset != "minimal" %}, plus cargo machete, cargo deny check, gitleaks and lefthook validate{% endif %}. |
+| `mise run screens` | Offscreen screenshots in a Linux container (Docker, native arch); standard/full compare approved baselines, `mise run screens -- update` approves. |
+| `mise run shot` | Deterministic PNG previews through `gpui_kit::driver` into `target/shots/` (local preview only; not a pixel baseline; skips in CI or without a desktop session). |
+| `mise run perf` | Startup / key / click / screenshot latency baseline into `target/perf/baseline.txt` (local only; skips in CI or without a desktop session). |
+{% if preset != "minimal" %}
+| `mise exec -- lefthook install` | Install the pre-commit, commit-msg and pre-push Git hooks. |
+{% endif %}
+| `APP_DATA_DIR=/tmp/demo mise run app` | Run against a disposable data directory. |
+| `APP_THEME=dark APP_DRY_RUN=1 mise run app` | Override the start-up theme and skip all file writes. |
+
+`mise run shot` accepts screen names: `main` on every preset{% if preset != "minimal" %}, plus `palette` and `settings` on standard/full{% endif %}
+(`mise run shot -- palette`). The default captures all of them.
+
+## Environment hooks
+
+| Variable | Effect |
+| --- | --- |
+| `APP_DATA_DIR` | Overrides the data directory (notes, settings, prefs). |
+| `APP_THEME` | `light`, `dark` or `system`: overrides the theme for the first frame without rewriting `settings.json`; unknown values are ignored. |
+| `APP_DRY_RUN` | Truthy (`1`, `true`, `yes`, `on`): never writes files; mutating actions still update the window in memory and log `[dry-run] <Action>` to stderr. |
+{% if preset != "minimal" %}
+| `APP_INSTANCE_SOCKET` | Overrides the single-instance Unix socket path. |
+{% endif %}
+| `GPUI_KIT_DRIVER` | Driver protocol (`stdin` or `socket:<path>`); set by `tools/shot.sh` and `tools/perf.sh`. |
+| `CI` | Any value makes `mise run shot` / `mise run perf` skip; the screenshot container uses it to enable comparison. |
+
+`[dry-run]` lines go to stderr so `gpui_kit::driver` JSON replies on stdout stay
+parseable. Actions recorded in dry-run mode: `NewNote`, `EditNote`, `DeleteNote`,
+`ToggleTheme`{% if preset != "minimal" %}, `ToggleLanguage`, `ToggleUpdateChecks`,
+`SetKeybinding` and `ResetKeybinding`{% endif %}.
+
+## Upgrades
+
+`gpui-kit` is pinned exactly (`=1.1.0`) and `Cargo.lock` is committed. Renovate
+(`.github/renovate.json`) opens one PR every Monday (UTC) after a new gpui-kit
+release, with the release notes excerpt and an upgrade checklist. PRs are never
+merged automatically: run `mise run check` and `mise run screens`, review every
+changed PNG, record breaks in `docs/lessons.md`, and merge. Details:
+[docs/upgrading.md](upgrading.md).

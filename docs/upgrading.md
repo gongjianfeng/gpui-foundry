@@ -41,6 +41,55 @@ toolchain. Read this before bumping versions.
 7. Write down every API break or workaround in `docs/lessons.md`, and update
    this file's checklist below if the shape repeats.
 
+`mise run shot` renders the UI through the host driver for a quick look while
+you work on the bump, and `mise run perf` records a startup/action baseline.
+Both are local previews only: they never replace `mise run screens` approval.
+
+## Weekly gpui-kit updates (Renovate)
+
+`.github/renovate.json` configures Renovate to open a gpui-kit upgrade PR every
+Monday (UTC):
+
+- `schedule: ["* * * * 1"]` with `"timezone": "UTC"` lets Renovate create
+  branches only on Mondays; it does not trigger Renovate itself, so the
+  repository must have the Renovate app installed (renovatebot.com or a
+  self-hosted runner).
+- The gpui-kit `packageRules` entry matches the `cargo` manager for
+  `gpui-kit`, keeps the exact `=x.y.z` pin (`rangeStrategy: "replace"`),
+  groups all bumps into one PR (`groupName: "gpui-kit"`), attaches the
+  `dependencies` and `gpui-kit` labels, and disables automerge.
+- `fetchChangeLogs: "pr"` fetches the upstream release notes, and
+  `prBodyTemplate` keeps the `changelogs` section in the PR body so the release
+  notes excerpt sits next to the checklist from `prBodyNotes`. (Current
+  Renovate config calls this `fetchChangeLogs` with the `changelogs` template
+  section; older configs used the removed `fetchReleaseNotes` option.)
+- GitHub Actions pinned to commit SHAs are updated by the same Renovate
+  config on the same weekly schedule.
+
+Monday routine for the PR:
+
+1. Open the PR and read the release notes excerpt in the body (breaking
+   changes, new minimum Rust version, changed features).
+2. If the minimum Rust version moved, bump `rust` in `mise.toml` in the same
+   branch and run `mise install` (CI reads the same table through
+   `jdx/mise-action`).
+3. Run `mise run check` locally; fix compile breaks in the thin glue first
+   (`crates/app/src/app.rs`, `actions.rs`, `theme.rs`), keeping `crates/core`
+   untouched unless a domain API changed. `Cargo.lock` must be updated in the
+   same commit as the pin.
+4. Run `mise run screens` (Docker, native architecture). On standard/full a
+   changed screen fails with `target/screens/<name>.diff.png`; review every
+   changed PNG, approve intended changes with `mise run screens -- update`, and
+   commit the baselines after looking at them by hand. Without Docker use the
+   manual **Screens update** workflow and its `approved-screens` artifact.
+5. Optionally check the UI first with `mise run shot` and record a latency
+   point with `mise run perf`; neither replaces the container screens.
+6. Record API breaks or workarounds in `docs/lessons.md` and update the
+   historical checklist below when the shape repeats.
+7. Merge only when `mise run check` and the PR's CI (including
+   `screens-linux` and `templates-matrix` on the template repository) are
+   green.
+
 ### Historical checklist: 0.11 → 1.1
 
 - Import everything from `gpui_kit::*` / `gpui_kit::prelude::*`; do not depend
