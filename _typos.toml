@@ -1,0 +1,8 @@
+[files]
+extend-exclude = ["Cargo.lock", "target"]
+
+[default.extend-words]
+# Domain and tool names that are spelled intentionally.
+gpui = "gpui"
+gpui_kit = "gpui_kit"
+taplo = "taplo"

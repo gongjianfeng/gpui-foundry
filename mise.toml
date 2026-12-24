@@ -1,0 +1,33 @@
+# Tool versions and tasks: the single source of truth for local runs and CI.
+# CI installs the same tools through jdx/mise-action, so versions never drift.
+
+[tools]
+rust = "1.100.1"
+cargo-nextest = "0.9.154"
+typos = "1.53.0"
+taplo = "0.10.0"
+{% if preset != "minimal" %}
+# Standard and full add their extra tools here as those modules land.
+{% endif %}
+[tasks.app]
+description = "Run the desktop application window"
+run = "cargo run -p {{project-name}}-app"
+
+[tasks.check]
+description = "Full quality gate; mirrors the CI jobs"
+run = [
+  "cargo fmt --all -- --check",
+  "taplo fmt --check",
+  "typos",
+  "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings",
+  "cargo nextest run --workspace --locked",
+  "cargo build --workspace --locked",
+]
+
+[tasks.quick]
+description = "Fast subset: format check, clippy and tests"
+run = [
+  "cargo fmt --all -- --check",
+  "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings",
+  "cargo nextest run --workspace --locked",
+]

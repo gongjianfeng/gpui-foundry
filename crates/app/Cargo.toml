@@ -1,0 +1,33 @@
+[package]
+name = "{{project-name}}-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Desktop shell for {{project-name}}, built on gpui-kit."
+autotests = false
+
+[lib]
+name = "app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "{{project-name}}"
+path = "src/main.rs"
+
+[dependencies]
+app_core = { workspace = true }
+gpui-kit = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+# Enable the GPUI test harness only for tests; production builds stay lean.
+gpui-kit = { version = "=1.1.0", features = ["test-support"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it.rs"

@@ -1,0 +1,32 @@
+[template]
+cargo_generate_version = ">=0.23.14"
+# Paths are exact relative paths (no globs). A typo is ignored silently, so the
+# template self-check asserts the generated file tree for every preset.
+ignore = [
+  ".git",
+  ".scratch",
+  "docs/research",
+  "docs/agents",
+  ".claude",
+  "target",
+  # `crates/cli` is documented as optional in every preset and never generated.
+  "crates/cli",
+  "mise.local.toml",
+  ".DS_Store",
+]
+
+[placeholders.preset]
+type = "string"
+prompt = "Preset (minimal / standard / full)"
+choices = ["minimal", "standard", "full"]
+default = "minimal"
+
+# Full-only files: dropped unless preset == "full".
+# Add full-only modules here as they land (later tickets).
+[conditional.'preset != "full"']
+ignore = []
+
+# Standard-only files: dropped when preset == "minimal".
+# Add standard-only modules here as they land (later tickets).
+[conditional.'preset == "minimal"']
+ignore = []

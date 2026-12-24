@@ -1,13 +1,7 @@
-## Agent skills
+# CLAUDE.md
 
-### Issue tracker
+Read [AGENTS.md](AGENTS.md) first. It is the single source of house rules,
+commands, directory conventions and the agent loop for this project.
 
-Issues live as local markdown files under `.scratch/<feature>/`. See `docs/agents/issue-tracker.md`.
-
-### Triage labels
-
-Default canonical labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
-
-### Domain docs
-
-Single-context. See `docs/agents/domain.md`.
+This file is intentionally short: AGENTS.md is the primary agent guide and
+CLAUDE.md only points to it (no symlink, for cross-platform compatibility).
