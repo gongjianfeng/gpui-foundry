@@ -1,0 +1,82 @@
+# GPUI lessons
+
+Pitfalls and workarounds collected while building on GPUI and gpui-kit 1.1.0.
+Keep this file updated when a subtle bug costs you time.
+
+## `on_next_frame` instead of notifying during paint
+
+Calling `cx.notify()` from code that runs *during* paint (inside an element's
+`prepaint`/`paint`, a layout closure, or while a parent is rendering) can
+request a frame while the frame is still being built and cause redraw loops or
+warnings. When a paint-time observation needs to change state, schedule it
+with `window.on_next_frame(cx, |window, cx| { ... })` and notify from there.
+`Theme::update` and `cx.refresh_windows()` are safe from event handlers, not
+from paint.
+
+## The root view holds its own `FocusHandle`
+
+Key bindings and `.on_action(...)` dispatch from the focused node up the
+element tree. If nothing is focused, an action bound at the window level never
+reaches your view. Give the root view a `FocusHandle` created with
+`cx.focus_handle()`, attach it with `.track_focus(&self.focus_handle)` on the
+root element, and call `self.focus_handle.focus(window, cx)` once the window
+exists. Keep the handle on the view so child focus changes restore to it.
+
+## Overlays: `deferred` + `occlude`
+
+Elements drawn later in the tree paint above earlier siblings, but they still
+receive hit tests only where they are actually laid out. A popover, tooltip or
+overlay placed in normal flow can be clipped by its ancestor or let clicks
+fall through to content underneath. Use GPUI's `deferred(...)` element to draw
+the overlay in a later layer, and wrap it in `.occlude()` so pointer events are
+captured instead of leaking to the view below. Prefer a full-window overlay
+root (gpui-kit's `Root` already hosts dialogs and notifications this way).
+
+## Image atlas: LRU + `drop_image`
+
+GPUI caches decoded images in an atlas keyed by `ImageId`. Loading many images
+(e.g. a virtualized list of thumbnails) without bound grows the atlas and GPU
+memory. Keep a small LRU of live image ids and call
+`cx.drop_image(image_id, window)` (or drop the `ImageSource` entity) for
+evicted entries; dropping only the Rust handle is not enough while the atlas
+still holds the entry. Re-rendering after eviction re-requests the image.
+
+## `open_window` returns a `Task`
+
+`gpui_kit::open_window` (like `App::open_window`) does not return a window
+synchronously: it returns `Task<Result<(AnyWindowHandle, Entity<V>)>>` that
+resolves after the window is created. Dropping the task before it resolves
+cancels the request. Call `.detach_and_log_err(cx)` when you do not need the
+handle, or hold the task and `cx.spawn(...).await` it. In tests,
+`TestAppContext::open_window` is synchronous; `gpui_kit::open_window` needs
+`cx.run_until_parked()` before polling the task.
+
+## Register the `AssetSource` before opening a window
+
+Icons and assets are looked up through the application's `AssetSource`. If
+you forget to register one (or register it after the first frame), gpui-kit
+components render blank icons and `load` errors are logged. Compose your own
+assets with the bundled ones so component icons keep working:
+
+```rust
+gpui_kit::application()
+    .with_assets(AppAssets) // AppAssets::load delegates to gpui_kit::assets::Assets
+    .run(|cx| { gpui_kit::init(cx); /* open_window */ });
+```
+
+In tests that only render the view, `gpui_kit::init(cx)` is enough; register
+assets when an asset is actually read.
+
+## Test harness notes
+
+- `#[gpui_kit::test]` runs on `TestPlatform`; it needs no display server or
+  GPU and works on macOS and Linux CI. It does **not** render pixels.
+- Prefer `window.click("id", cx)` and `window.input("text", cx)` from
+  `gpui_kit::test::TestWindowExt`; give testable elements stable `.id(...)`
+  and `.test_support()`.
+- Use `cx.add_window_view(...)` and `VisualTestContext::update(|window, cx| ...)`
+  when you want the window-level context; `dispatch_action` and
+  `simulate_input` live on it.
+- `InputState::set_value` clears undo history and does **not** emit
+  `InputEvent::Change`, which is what keeps programmatic sync from looping
+  back into change handlers.

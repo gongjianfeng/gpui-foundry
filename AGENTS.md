@@ -1,0 +1,101 @@
+# {{project-name}} — agent guide
+
+This is the primary guide for everyone working here, humans and coding agents.
+[CLAUDE.md](CLAUDE.md) is a short pointer to this file.
+
+## House rules
+
+- Rust stable **1.100.1**, edition 2024. `gpui-kit` is pinned exactly to
+  `=1.1.0` in `Cargo.toml`, and `Cargo.lock` is committed. Do not add git fork
+  patches; follow [docs/upgrading.md](docs/upgrading.md).
+- Workspace lints: `unsafe_code = "forbid"`, clippy `all` + `pedantic` warn,
+  `unwrap_used = "warn"`. CI runs clippy with `-D warnings`. Tests are exempt
+  from `unwrap_used` with `#![allow(clippy::unwrap_used)]` (or on the test
+  module); production code returns errors instead.
+- `crates/core` never depends on GPUI or on `crates/app` (ADR 0002). Business
+  rules and file I/O belong there.
+- App modules (`actions`, `app`, `assets`, `error_page`, `notes`, `settings`,
+  `theme`) do not reference their siblings. Only `crates/app/src/app.rs` wires
+  them together.
+- One integration test binary per crate: `autotests = false` plus a single
+  `[[test]] name = "it"`. Put extra test files as modules under `tests/`.
+- All file writes go through `app_core::fsio` (temporary file + sync + rename)
+  and its injectable faults. Domain mutations are `app_core::edit::Edit`
+  values whose `apply` returns the inverse edit (used for undo/redo and for
+  rolling back failed saves).
+- Actions live in the registry in `crates/app/src/actions.rs`
+  (id / label / sentence / keys / icon). Key bindings, menus and tooltips are
+  derived from it — add an action there first.
+- Before changing GPUI-facing code, read [docs/lessons.md](docs/lessons.md).
+
+## Common commands
+
+```sh
+mise install   # install rust 1.100.1, cargo-nextest, typos, taplo
+mise run app   # run the desktop window
+mise run quick # fmt --check + clippy -D warnings + nextest
+mise run check # full gate: same steps as CI (fmt, taplo, typos, clippy, nextest, build)
+```
+
+`mise run check` is the contract: if it is green locally, CI is green.
+
+## Directory conventions
+
+| Path | Purpose |
+| --- | --- |
+| `crates/core/src/domain.rs` | `Note`, `NoteId`, `NotesDocument` (pure data). |
+| `crates/core/src/edit.rs` | Reversible `Edit` operations and their inverses. |
+| `crates/core/src/fsio.rs` | Atomic writes with injectable disk-full / I/O / slow faults. |
+| `crates/core/src/paths.rs` | Per-user data directory and file names. |
+| `crates/core/src/notes.rs` | `NotesStore`: load/save JSON and apply edits with rollback. |
+| `crates/app/src/actions.rs` | Global action registry, bindings and menus. |
+| `crates/app/src/app.rs` | Root view, window setup, action handlers, module glue. |
+| `crates/app/src/theme.rs` | `assets/theme.json` palettes and WCAG AA contrast tests. |
+| `crates/app/src/settings.rs` | Persisted settings that preserve unknown keys. |
+| `crates/app/src/notes.rs` | `NotesModel`: selection + mutations persisted via core. |
+| `crates/app/src/error_page.rs` | Fallback view when `notes.json` cannot load. |
+| `crates/app/assets/` | `theme.json`, `icon.svg` served by `AppAssets`. |
+| `crates/*/tests/it.rs` | The single integration test binary per crate. |
+| `docs/adr/` | Architecture decisions (start with 0001 and 0002). |
+| `docs/lessons.md` | GPUI pitfalls and workarounds. |
+| `tools/rename.sh` | One-time project rename. |
+
+## Agent loop
+
+1. Read the relevant ADR and `docs/lessons.md` before touching GPUI code.
+2. Make the smallest change; keep modules independent; test at the public seam
+   (`as it.rs` / `#[gpui_kit::test]` for UI, `tests/it.rs` for core).
+3. Iterate with `mise run quick`; run `mise run check` before handing off.
+4. Record surprises in `docs/lessons.md` and decisions in `docs/adr/`.
+5. For GPUI/gpui-kit API facts, install the official skill rather than
+   guessing or vendoring docs: `npx skills add longbridge/gpui-kit`.
+
+## Optional `crates/cli`
+
+No preset generates `crates/cli`. If you need a command-line entry point that
+shares `core`, create `crates/cli` with `cargo new`, depend on
+`{{project-name}}-core`, add it to `[workspace] members`, and keep its tests in
+its own `tests/it.rs`.
+
+## Template maintenance (template repository only)
+
+These notes apply when working on the gpui-foundry template itself; they are
+harmless in a generated project.
+
+- The template repository tracks work as local markdown issues under
+  `.scratch/<feature>/`; conventions live in `docs/agents/issue-tracker.md`,
+  `docs/agents/triage-labels.md` and `docs/agents/domain.md`. Those files,
+  `.scratch/`, `docs/research/` and `.claude/` are ignored by cargo-generate
+  and never reach generated projects.
+- `cargo-generate.toml` selects `preset` (`minimal` default, `standard`,
+  `full`). File pruning uses exact relative paths in `[conditional]` `ignore`
+  arrays — no globs, and a typo fails silently, so the template self-check
+  asserts the generated file tree for each preset.
+- Single-file preset differences use Liquid content conditionals (an `if`
+  block checking `preset`) in `Cargo.toml` and `mise.toml`. Never branch file
+  names on Liquid.
+- `{{project-name}}` placeholders are rendered by cargo-generate; keep the
+  project name in package names, `APP_ID`, `mise.toml` tasks and the README
+  title in sync with `tools/rename.sh`.
+- Template-only tooling (generation checks, renderer containers, release
+  workflows) belongs in the template repository, not in generated projects.
