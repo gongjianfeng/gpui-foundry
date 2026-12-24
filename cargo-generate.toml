@@ -13,6 +13,11 @@ ignore = [
   "crates/cli",
   "mise.local.toml",
   ".DS_Store",
+  # Template-repository-only tooling (self-check, its manifests and CI).
+  "mise-tasks",
+  "tools/templates-check.sh",
+  "tools/templates-expected",
+  ".github/workflows/templates.yml",
 ]
 
 [placeholders.preset]

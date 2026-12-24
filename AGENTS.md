@@ -90,10 +90,26 @@ harmless in a generated project.
 - `cargo-generate.toml` selects `preset` (`minimal` default, `standard`,
   `full`). File pruning uses exact relative paths in `[conditional]` `ignore`
   arrays — no globs, and a typo fails silently, so the template self-check
-  asserts the generated file tree for each preset.
+  asserts the generated file tree for each preset. The expected trees live in
+  `tools/templates-expected/<preset>.txt`; update them together with
+  `cargo-generate.toml` when files move between presets.
 - Single-file preset differences use Liquid content conditionals (an `if`
   block checking `preset`) in `Cargo.toml` and `mise.toml`. Never branch file
-  names on Liquid.
+  names on Liquid. In `mise.toml` the tag lines are prefixed with `#` so the
+  template repository's own `mise.toml` is valid TOML (`mise run
+  templates-check` must work); the rendered project simply keeps empty `#`
+  comment lines.
+- Template self-check: `cargo install cargo-generate --locked --version 0.26.1`
+  once, then `mise run templates-check` (all three presets, full gate:
+  file tree + fmt, taplo, typos, clippy, nextest, build) or
+  `mise run templates-check -- minimal` / `mise run templates-check -- minimal
+  --static` for a single preset. It also checks `-d preset=bogus` fails and
+  that the silent default is minimal.
+- Template CI is `.github/workflows/templates.yml` (lint, test-linux,
+  test-macos, templates-matrix; push to main, pull requests and manual
+  dispatch). `.github/workflows/ci.yml` is a template file: in the template
+  repository its `preflight` job detects `cargo-generate.toml` and skips the
+  build jobs, so it never tries to build the unrendered template root.
 - `{{project-name}}` placeholders are rendered by cargo-generate; keep the
   project name in package names, `APP_ID`, `mise.toml` tasks and the README
   title in sync with `tools/rename.sh`.

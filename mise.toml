@@ -6,9 +6,9 @@ rust = "1.100.1"
 cargo-nextest = "0.9.154"
 typos = "1.53.0"
 taplo = "0.10.0"
-{% if preset != "minimal" %}
+#{% if preset != "minimal" %}
 # Standard and full add their extra tools here as those modules land.
-{% endif %}
+#{% endif %}
 [tasks.app]
 description = "Run the desktop application window"
 run = "cargo run -p {{project-name}}-app"
