@@ -180,20 +180,30 @@ jobs:
         run: |
           mise exec -- cargo install cargo-generate --locked --version 0.26.1
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - name: Generate minimal project
+      - name: Generate minimal and standard projects
         run: |
-          rm -rf "$TEMPLATES_CHECK_WORK_DIR/demo-minimal"
-          cargo-generate generate --path . --name demo-minimal \
-            --destination "$TEMPLATES_CHECK_WORK_DIR" --vcs none --silent -d preset=minimal
+          for preset in minimal standard; do
+            rm -rf "$TEMPLATES_CHECK_WORK_DIR/demo-$preset"
+            cargo-generate generate --path . --name "demo-$preset" \
+              --destination "$TEMPLATES_CHECK_WORK_DIR" --vcs none --silent -d "preset=$preset"
+          done
       # Exercises the generated project's own container script, image and
       # screens target, exactly as `mise run screens` and the project's CI do.
-      - name: Render screenshots in the Linux container
+      # minimal has no baselines and only smoke-renders the notes window;
+      # standard renders notes, palette and settings and compares them against
+      # the approved Linux baselines.
+      - name: Render minimal screenshots in the Linux container
         working-directory: ${{ env.TEMPLATES_CHECK_WORK_DIR }}/demo-minimal
+        run: ./tools/screens.sh
+      - name: Render and compare standard screenshots in the Linux container
+        working-directory: ${{ env.TEMPLATES_CHECK_WORK_DIR }}/demo-standard
         run: ./tools/screens.sh
       - name: Upload screenshots and diffs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: templates-screens
-          path: ${{ env.TEMPLATES_CHECK_WORK_DIR }}/demo-minimal/target/screens/
+          path: |
+            ${{ env.TEMPLATES_CHECK_WORK_DIR }}/demo-minimal/target/screens/
+            ${{ env.TEMPLATES_CHECK_WORK_DIR }}/demo-standard/target/screens/
           if-no-files-found: warn
