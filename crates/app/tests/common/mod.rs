@@ -43,6 +43,36 @@ impl Drop for TempDir {
     }
 }
 
+/// Temporary directory with a short path, so a Unix socket path fits `SUN_LEN`.
+pub struct ShortDir {
+    path: PathBuf,
+}
+
+impl ShortDir {
+    pub fn new(tag: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = PathBuf::from("/tmp").join(format!(
+            "g13-app-{tag}-{}-{seq}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&path).expect("create short temp dir");
+        Self { path }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for ShortDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
 /// Opens a test window wrapping `build`'s view in gpui-base's `Root`.
 pub fn open_window<V: Render>(
     cx: &mut TestAppContext,

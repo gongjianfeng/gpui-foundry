@@ -7,6 +7,9 @@
 #![allow(clippy::unwrap_used)]
 
 mod common;
+{% if preset != "minimal" %}
+mod single_instance;
+{% endif %}
 
 use std::time::{Duration, Instant};
 

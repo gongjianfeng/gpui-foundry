@@ -14,8 +14,10 @@ it lists the house rules, module conventions and common commands.
    - offscreen screenshots in `crates/app/tests/screens.rs`; run them with
      `mise run screens` (needs Docker; they skip on macOS nextest){% if preset != "minimal" %},
    - command palette, keybindings persistence, undo/redo, language switching,
-     About/update checks, unknown-key preservation and theme contrast in
-     `crates/app/tests/standard.rs`{% endif %}.
+     About/update checks, `app://` link handling and single-instance hand-off,
+     unknown-key preservation and theme contrast in
+     `crates/app/tests/standard.rs`,
+   - the Unix socket protocol in `crates/core/tests/single_instance.rs`{% endif %}.
 4. Run `mise run quick` while iterating and `mise run check` before pushing.
    CI (`.github/workflows/ci.yml`) runs the same checks on push to `main`, on
    pull requests and on manual dispatch; its `screens-linux` job runs

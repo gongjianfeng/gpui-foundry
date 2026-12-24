@@ -13,8 +13,12 @@
 {% if preset != "minimal" %}
 //! - [`about`]: About page metadata and opt-in, offline-by-default update
 //!   checks.
+//! - [`deep_link`]: parsing of `app://` URLs (`app://note/<id>`,
+//!   `app://new?title=..&body=..`).
 //! - [`history`]: undo/redo stacks over the inverse core `Edit` operations.
 //! - [`i18n`]: interface languages and localized text.
+//! - [`instance`]: single-instance start-up glue and the inbox that carries
+//!   forwarded launches into the running window.
 //! - [`keybindings`]: shortcut overrides persisted to `prefs.json`, plus the
 //!   keybindings settings page.
 //! - [`palette`]: the command palette over the global action registry.
@@ -29,8 +33,10 @@ pub mod assets;
 pub mod error_page;
 {% if preset != "minimal" %}
 pub mod about;
+pub mod deep_link;
 pub mod history;
 pub mod i18n;
+pub mod instance;
 pub mod keybindings;
 pub mod palette;
 {% endif %}

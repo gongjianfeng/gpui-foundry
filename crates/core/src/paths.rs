@@ -67,6 +67,39 @@ impl AppPaths {
     pub fn prefs_file(&self) -> PathBuf {
         self.data_dir.join("prefs.json")
     }
+
+    /// Returns the Unix domain socket path used for single-instance hand-off
+    /// (standard/full; see [`crate::single_instance`]).
+    ///
+    /// `APP_INSTANCE_SOCKET` overrides the path for tests and portable runs.
+    /// Otherwise `$XDG_RUNTIME_DIR/<app-id>.sock` is used when that directory
+    /// is set (typical on Linux desktops), falling back to
+    /// `<data_dir>/instance.sock`.
+    #[must_use]
+    pub fn instance_socket(&self, app_id: &str) -> PathBuf {
+        self.instance_socket_with(app_id, |key| env::var_os(key))
+    }
+
+    /// Same as [`Self::instance_socket`] with a caller-supplied environment
+    /// lookup, which keeps tests independent of process globals.
+    #[must_use]
+    pub fn instance_socket_with(
+        &self,
+        app_id: &str,
+        lookup: impl Fn(&str) -> Option<OsString>,
+    ) -> PathBuf {
+        if let Some(override_path) =
+            lookup("APP_INSTANCE_SOCKET").filter(|value| !value.is_empty())
+        {
+            return PathBuf::from(override_path);
+        }
+        if let Some(runtime_dir) =
+            lookup("XDG_RUNTIME_DIR").filter(|value| !value.is_empty())
+        {
+            return PathBuf::from(runtime_dir).join(format!("{app_id}.sock"));
+        }
+        self.data_dir.join("instance.sock")
+    }
 {% endif %}
 }
 
@@ -129,6 +162,26 @@ mod tests {
     fn prefs_file_lives_next_to_settings() {
         let paths = AppPaths::from_root("/data/demo");
         assert_eq!(paths.prefs_file(), PathBuf::from("/data/demo/prefs.json"));
+    }
+
+    #[test]
+    fn instance_socket_prefers_override_then_runtime_dir_then_data_dir() {
+        let paths = AppPaths::from_root("/data/demo");
+        let override_path = paths.instance_socket_with(
+            "demo",
+            env(&[
+                ("APP_INSTANCE_SOCKET", "/tmp/custom.sock"),
+                ("XDG_RUNTIME_DIR", "/run/user/1000"),
+            ]),
+        );
+        assert_eq!(override_path, PathBuf::from("/tmp/custom.sock"));
+        let runtime = paths.instance_socket_with(
+            "demo",
+            env(&[("XDG_RUNTIME_DIR", "/run/user/1000")]),
+        );
+        assert_eq!(runtime, PathBuf::from("/run/user/1000/demo.sock"));
+        let fallback = paths.instance_socket_with("demo", env(&[]));
+        assert_eq!(fallback, PathBuf::from("/data/demo/instance.sock"));
     }
 {% endif %}
 

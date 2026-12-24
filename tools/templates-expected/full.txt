@@ -26,9 +26,11 @@ crates/app/src/about.rs
 crates/app/src/actions.rs
 crates/app/src/app.rs
 crates/app/src/assets.rs
+crates/app/src/deep_link.rs
 crates/app/src/error_page.rs
 crates/app/src/history.rs
 crates/app/src/i18n.rs
+crates/app/src/instance.rs
 crates/app/src/keybindings.rs
 crates/app/src/lib.rs
 crates/app/src/main.rs
@@ -47,8 +49,10 @@ crates/core/src/fsio.rs
 crates/core/src/lib.rs
 crates/core/src/notes.rs
 crates/core/src/paths.rs
+crates/core/src/single_instance.rs
 crates/core/tests/common/mod.rs
 crates/core/tests/it.rs
+crates/core/tests/single_instance.rs
 deny.toml
 docs/adr/0001-build-on-gpui-kit.md
 docs/adr/0002-headless-core-and-test-layout.md

@@ -33,17 +33,30 @@ This is the primary guide for everyone working here, humans and coding agents.
   command palette and the keybindings settings page are derived from it — add
   an action there first.
 {% if preset != "minimal" %}
-- Standard/full add five app modules: `palette.rs` (the command palette over
+- Standard/full add app modules: `palette.rs` (the command palette over
   the registry), `keybindings.rs` (shortcut overrides stored under
   `keybindings` in `prefs.json`, preserving unknown keys), `history.rs`
   (undo/redo stacks of core inverse edits), `i18n.rs` (English / Simplified
   Chinese text and action translations, stored under `language` in
-  `settings.json`) and `about.rs` (About metadata plus opt-in update checks
+  `settings.json`), `about.rs` (About metadata plus opt-in update checks
   stored under `update_checks`, off by default; tests inject an
-  `UpdateFetcher`). Overrides are applied to the keymap through
+  `UpdateFetcher`), `deep_link.rs` (`app://` URL parsing) and `instance.rs`
+  (single-instance start-up glue plus the inbox that carries forwarded
+  launches to the window). Core gains `single_instance.rs` (Unix-domain-socket
+  hand-off). Overrides are applied to the keymap through
   `actions::apply_overrides`. `mise run check` also runs `cargo machete`,
   `cargo deny check`, `gitleaks` and `lefthook validate`; install the Git
   hooks once with `mise exec -- lefthook install`.
+- Standard/full single instance: the first launch binds the Unix socket at
+  `AppPaths::instance_socket` (`$XDG_RUNTIME_DIR/<id>.sock` when set, otherwise
+  `<data_dir>/instance.sock`; `APP_INSTANCE_SOCKET` overrides it). A second
+  launch forwards its arguments to the primary and exits without a window.
+  The primary applies `app://` URLs (`app://note/<id>`,
+  `app://new?title=..&body=..`) from its own arguments and from forwarded
+  launches to the running window; unknown `app://` URLs and missing note ids
+  set a status message. Registering `app://` with the OS is out of scope.
+  Windows is experimental: hand-off is Unix-only
+  (`InstanceError::UnsupportedPlatform`), so each launch opens its own window.
 - `settings.json` keeps unknown keys: `Settings` edits a JSON object and
   writes it back whole, so keys written by newer versions survive. The
   language and update-check preferences are stored the same way.
@@ -77,6 +90,9 @@ mise exec -- lefthook install   # optional: pre-commit, commit-msg and pre-push 
 | `crates/core/src/fsio.rs` | Atomic writes with injectable disk-full / I/O / slow faults. |
 | `crates/core/src/paths.rs` | Per-user data directory and file names. |
 | `crates/core/src/notes.rs` | `NotesStore`: load/save JSON and apply edits with rollback. |
+{% if preset != "minimal" %}
+| `crates/core/src/single_instance.rs` | Unix-socket single-instance protocol: primary binds, later launches forward arguments. |
+{% endif %}
 | `crates/app/src/actions.rs` | Global action registry, bindings and menus. |
 | `crates/app/src/app.rs` | Root view, window setup, action handlers, module glue. |
 | `crates/app/src/theme.rs` | `assets/theme.json` palettes and WCAG AA contrast tests. |
@@ -89,7 +105,9 @@ mise exec -- lefthook install   # optional: pre-commit, commit-msg and pre-push 
 | `crates/app/src/history.rs` | Undo/redo stacks over core `Edit` inverses. |
 | `crates/app/src/i18n.rs` | Interface languages (English / Simplified Chinese) and action translations. |
 | `crates/app/src/about.rs` | About page metadata and opt-in, offline-by-default update checks. |
-| `crates/app/tests/standard.rs` | Interaction tests for the palette, keybindings, undo/redo, i18n, About/update checks, unknown-key preservation and WCAG AA theme. |
+| `crates/app/src/deep_link.rs` | `app://` URL parsing (`app://note/<id>`, `app://new?title=..&body=..`). |
+| `crates/app/src/instance.rs` | Single-instance start-up claim and the cross-thread inbox for forwarded launches. |
+| `crates/app/tests/standard.rs` | Interaction tests for the palette, keybindings, undo/redo, i18n, About/update checks, `app://` links and single-instance hand-off, unknown-key preservation and WCAG AA theme. |
 {% endif %}
 | `crates/app/assets/` | `theme.json`, `icon.svg` served by `AppAssets`. |
 | `crates/*/tests/it.rs` | The single integration test binary per crate. |
@@ -156,10 +174,13 @@ harmless in a generated project.
   `.gitleaks.toml`, `deny.toml`, `lefthook.yml`, `tools/check-commit-msg.sh`,
   `crates/app/src/about.rs`, `crates/app/src/history.rs`,
   `crates/app/src/i18n.rs`, `crates/app/src/keybindings.rs`,
-  `crates/app/src/palette.rs` and `crates/app/tests/standard.rs`. Content
-  conditionals in shared files cover the extra `mise.toml` tools/check steps,
-  the standard registry actions, the standard module wiring in
-  `app.rs`/`lib.rs` and the standard CI lint step in
+  `crates/app/src/palette.rs` and `crates/app/tests/standard.rs`{% if preset != "minimal" %},
+  plus `crates/app/src/deep_link.rs`, `crates/app/src/instance.rs`,
+  `crates/core/src/single_instance.rs` and
+  `crates/core/tests/single_instance.rs`{% endif %}.
+  Content conditionals in shared files cover the extra `mise.toml` tools/check
+  steps, the standard registry actions, the standard module wiring in
+  `app.rs`/`lib.rs`/`paths.rs`/`tests/it.rs` and the standard CI lint step in
   `.github/workflows/ci.yml`.
 - Template self-check: `cargo install cargo-generate --locked --version 0.26.1`
   once, then `mise run templates-check` (all three presets, full gate:

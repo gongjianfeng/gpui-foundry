@@ -2,8 +2,11 @@
 //!
 //! This crate owns everything that does not need a window: the note domain
 //! model, reversible [`edit::Edit`] operations, atomic file writes in
-//! [`fsio`], per-user [`paths`], and JSON persistence in [`notes`]. It must
-//! never depend on GPUI or on `crates/app` (see `docs/adr/0002`).
+//! [`fsio`], per-user [`paths`], and JSON persistence in [`notes`].{% if preset != "minimal" %}
+//! Standard/full also provide the Unix-socket [`single_instance`] protocol for
+//! single-instance hand-off.{% endif %}
+//!
+//! It must never depend on GPUI or on `crates/app` (see `docs/adr/0002`).
 //!
 //! Every module carries its own documentation and tests. Integration tests
 //! live in the single `tests/it.rs` binary.
@@ -13,6 +16,9 @@ pub mod edit;
 pub mod fsio;
 pub mod notes;
 pub mod paths;
+{% if preset != "minimal" %}
+pub mod single_instance;
+{% endif %}
 
 /// Application identifier used for per-user data directories.
 pub const APP_ID: &str = "{{project-name}}";

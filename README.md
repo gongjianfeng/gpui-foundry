@@ -14,8 +14,10 @@ This project was generated with the **standard** preset. On top of minimal it
 adds a command palette driven by the same action registry, a keybindings
 settings page whose overrides persist to `prefs.json`, undo/redo over the
 core reversible edits, an English/Simplified Chinese interface whose choice
-persists in `settings.json`, and an About page with opt-in update checks
-(off by default, no network transport bundled). It also ships the standard
+persists in `settings.json`, an About page with opt-in update checks
+(off by default, no network transport bundled), single-instance hand-off over
+a Unix socket and an `app://` URL scheme (`app://note/<id>`,
+`app://new?title=..&body=..`). It also ships the standard
 quality toolchain: `cargo machete`, `cargo deny check` (`deny.toml`),
 `gitleaks` (`.gitleaks.toml`), `lefthook` Git hooks and local `sccache`
 (`.cargo/config.toml`). `mise run check` runs all of them.
@@ -71,6 +73,26 @@ Shortcut overrides live in `prefs.json` next to `settings.json`; unknown keys
 in both files are preserved on save. The interface language (`language`) and
 the update-check preference (`update_checks`, off unless set to `true`) live
 in `settings.json`.
+
+### Single instance and `app://` URLs
+
+The first launch binds a Unix domain socket (`$XDG_RUNTIME_DIR/<id>.sock` when
+that directory exists, otherwise `<data_dir>/instance.sock`; set
+`APP_INSTANCE_SOCKET` to override it). Launching the app again with arguments
+forwards them to the running instance and exits:
+
+```sh
+mise run app -- app://note/1
+mise run app -- 'app://new?title=From+URL&body=Hello'
+```
+
+`app://note/<id>` selects an existing note (a missing id shows a status
+message), `app://new?title=<text>&body=<text>` creates and selects a note, and
+any other `app://` URL shows an "Unsupported link" status message. Arguments
+that are not `app://` URLs are ignored. The socket hand-off is Unix-only; on
+Windows (experimental) each launch opens its own window. Registering `app://`
+with the operating system is out of scope — the app only reads its own
+command line.
 {% endif %}
 
 ## Project layout
@@ -78,9 +100,13 @@ in `settings.json`.
 ```text
 crates/
   core/   # no GPUI: domain model, reversible Edit, atomic fsio, paths, notes JSON store
+{% if preset != "minimal" %}
+          # + single_instance (Unix socket hand-off)
+{% endif %}
   app/    # gpui-kit window: lib + thin main; actions, app, theme, settings, notes, error_page, assets
 {% if preset != "minimal" %}
-           # + palette, keybindings, history (undo/redo), i18n and about (About + update checks)
+          # + palette, keybindings, history (undo/redo), i18n, about (About + update checks),
+          #   deep_link (app:// parsing) and instance (single-instance glue + inbox)
 deny.toml / .gitleaks.toml / lefthook.yml / .cargo/config.toml   # standard toolchain
 {% endif %}
 docs/     # ADRs, architecture, GPUI lessons, upgrade guide
@@ -93,8 +119,10 @@ app's `it` tests run on GPUI's `TestPlatform` (no display server or GPU) and
 cover window interactions, persistence and the error page{% if preset != "minimal" %};
 `tests/standard.rs` additionally covers the command palette, keybindings
 persistence, undo/redo against core edits, language switching, the About page
-and default-off update checks, unknown-key preservation and the WCAG AA
-theme{% endif %}.
+and default-off update checks, `app://` link handling, start-up and forwarded
+links reaching the running window through the Unix socket, unknown-key
+preservation and the WCAG AA theme. `crates/core/tests/single_instance.rs`
+covers the socket protocol itself{% endif %}.
 
 The `screens` target renders the notes window in light and dark through
 `HeadlessAppContext` + `current_headless_renderer()` (Mesa lavapipe in the
