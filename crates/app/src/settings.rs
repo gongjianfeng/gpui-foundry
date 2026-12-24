@@ -105,6 +105,7 @@ pub struct Settings {
     path: PathBuf,
     values: Map<String, Value>,
     faults: Faults,
+    dry_run: bool,
 }
 
 impl Settings {
@@ -115,6 +116,7 @@ impl Settings {
             path: path.into(),
             values: Map::new(),
             faults: Faults::none(),
+            dry_run: false,
         }
     }
 
@@ -136,6 +138,7 @@ impl Settings {
                         path,
                         values,
                         faults: Faults::none(),
+                        dry_run: false,
                     }),
                     _ => Err(SettingsError::NotAnObject),
                 }
@@ -147,6 +150,16 @@ impl Settings {
     #[must_use]
     pub fn with_faults(mut self, faults: Faults) -> Self {
         self.faults = faults;
+        self
+    }
+
+    /// Skips writing `settings.json` when saving; used by `APP_DRY_RUN`.
+    ///
+    /// Changes stay in memory for the session and the file on disk keeps its
+    /// previous bytes (or stays absent).
+    #[must_use]
+    pub fn with_dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = dry_run;
         self
     }
 
@@ -191,10 +204,15 @@ impl Settings {
 
     /// Saves the settings atomically, preserving unknown keys.
     ///
+    /// A dry-run instance (see [`Self::with_dry_run`]) writes nothing.
+    ///
     /// # Errors
     ///
     /// Returns [`SettingsError`] when serialization or the atomic write fails.
     pub fn save(&self) -> Result<(), SettingsError> {
+        if self.dry_run {
+            return Ok(());
+        }
         let mut bytes = serde_json::to_vec_pretty(&Value::Object(self.values.clone()))?;
         bytes.push(b'\n');
         fsio::write_atomic_with(&self.path, &bytes, &self.faults)?;
@@ -285,5 +303,25 @@ mod tests {
         let dir = TempDir::new("settings-full");
         let settings = Settings::empty(dir.path().join("settings.json")).with_faults(Faults::full_disk());
         assert!(matches!(settings.save(), Err(SettingsError::Io(_))));
+    }
+
+    #[test]
+    fn dry_run_save_keeps_existing_settings_bytes_and_creates_no_file() {
+        let dir = TempDir::new("settings-dry-run");
+        let missing = dir.path().join("missing.json");
+        let mut fresh = Settings::empty(&missing).with_dry_run(true);
+        fresh.set_theme(ThemePreference::Dark);
+        fresh.save().unwrap();
+        assert!(!missing.exists(), "dry run must not create settings.json");
+        assert_eq!(fresh.theme(), ThemePreference::Dark);
+
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{"theme":"light"}"#).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let mut existing = Settings::load(&path).unwrap().with_dry_run(true);
+        existing.set_theme(ThemePreference::Dark);
+        existing.save().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(existing.theme(), ThemePreference::Dark);
     }
 }

@@ -3,6 +3,7 @@
 # `#` comments are ignored. Update this list whenever the template adds or
 # removes a file, otherwise templates-check fails on purpose.
 .config/nextest.toml
+.github/renovate.json
 .github/workflows/ci.yml
 .gitignore
 .taplo.toml
@@ -22,6 +23,7 @@ crates/app/assets/theme.json
 crates/app/src/actions.rs
 crates/app/src/app.rs
 crates/app/src/assets.rs
+crates/app/src/env.rs
 crates/app/src/error_page.rs
 crates/app/src/lib.rs
 crates/app/src/main.rs
@@ -42,12 +44,17 @@ crates/core/tests/common/mod.rs
 crates/core/tests/it.rs
 docs/adr/0001-build-on-gpui-kit.md
 docs/adr/0002-headless-core-and-test-layout.md
+docs/adr/0003-agent-loop.md
 docs/adr/README.md
 docs/architecture.md
+docs/features.md
 docs/lessons.md
 docs/upgrading.md
 mise.toml
 rustfmt.toml
+tools/driver-common.sh
+tools/perf.sh
 tools/rename.sh
 tools/screens.sh
 tools/screens/Dockerfile
+tools/shot.sh

@@ -3,13 +3,17 @@
 
 #![allow(clippy::unwrap_used)]
 
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use app::{
     about::{AboutInfo, UpdateFetcher},
     actions,
     app::{AppView, spawn_link_delivery},
     deep_link::{DeepLink, from_args},
+    env::Hooks,
     i18n::{self, Language},
     instance::{Inbox, Startup, claim_with_socket},
     notes::NotesModel,
@@ -1031,4 +1035,95 @@ fn claim_elects_primary_forwards_second_launch_and_degrades_on_errors() {
             warning: Some(_)
         }
     ));
+}
+
+#[gpui_kit::test]
+fn standard_dry_run_skips_prefs_and_logs_language_and_keybinding_actions(
+    cx: &mut TestAppContext,
+) {
+    let dir = TempDir::new("standard-dry-run");
+    let paths = AppPaths::from_root(dir.path());
+    std::fs::write(
+        paths.settings_file(),
+        r#"{"theme":"light","language":"en","future_setting":{"enabled":true}}"#,
+    )
+    .unwrap();
+    let settings_before = std::fs::read(paths.settings_file()).unwrap();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let sink_log = Rc::clone(&log);
+    let hooks = Hooks::resolve(
+        |key| (key == "APP_DRY_RUN").then(|| "1".to_owned()),
+        move |line| sink_log.borrow_mut().push(line.to_owned()),
+    );
+    cx.update(gpui_kit::init);
+    let (handle, _view) = open_window(cx, Some(size(px(960.), px(640.))), |window, cx| {
+        cx.new(|cx| AppView::new_with_hooks(window, cx, paths.clone(), hooks))
+    });
+    let window_handle = handle.into();
+
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("toggle-language", cx);
+    })
+    .unwrap();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-about", cx);
+    })
+    .unwrap();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("update-toggle", cx);
+    })
+    .unwrap();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("about-back", cx);
+    })
+    .unwrap();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-keybindings", cx);
+    })
+    .unwrap();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("rebind-new-note", cx);
+        window.press("secondary-alt-n", cx);
+    })
+    .unwrap();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("keybindings-back", cx);
+        window.press("secondary-alt-n", cx);
+    })
+    .unwrap();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.find("note-1").visible(),
+            "the rebound shortcut created the in-memory note"
+        );
+    })
+    .unwrap();
+
+    assert_eq!(
+        std::fs::read(paths.settings_file()).unwrap(),
+        settings_before,
+        "dry run must not rewrite settings.json"
+    );
+    assert!(!paths.prefs_file().exists(), "dry run must not create prefs.json");
+    assert!(!paths.notes_file().exists(), "dry run must not create notes.json");
+    let lines = log.borrow();
+    for expected in [
+        "[dry-run] ToggleLanguage",
+        "[dry-run] ToggleUpdateChecks",
+        "[dry-run] SetKeybinding",
+        "[dry-run] NewNote",
+    ] {
+        assert!(
+            lines.iter().any(|line| line == expected),
+            "missing {expected:?} in {lines:?}"
+        );
+    }
 }

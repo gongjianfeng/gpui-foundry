@@ -161,6 +161,47 @@ assets when an asset is actually read.
   with `TestAppContext::builder()...open_headless_window()`; when gpui-kit
   upgrades, migrate the capture helper in `tests/screens.rs` and re-approve
   baselines.
+
+## Driver previews and perf baselines
+
+- **The driver is opt-in and debug-only.** `mise run shot` and `mise run perf`
+  build with the app's `driver` cargo feature (`driver = ["gpui-kit/driver"]`,
+  off by default). The upstream driver only starts when `debug_assertions` is
+  on and `GPUI_KIT_DRIVER=stdin` (or `socket:<path>`); release builds ignore it
+  unless `driver-in-release` is enabled. Never turn the feature on for release
+  artifacts.
+- **Needs a desktop session; never in CI.** macOS headless runners have no
+  `gui/<uid>` launchd domain and Linux runners have no `DISPLAY` or
+  `WAYLAND_DISPLAY`. Both scripts check first, print a skip reason and exit 0;
+  `CI` skips immediately. `DRIVER_HEADLESS=1` forces the skip path when testing
+  that behavior.
+- **Seed a temporary data directory.** The scripts point `APP_DATA_DIR` (and
+  `APP_INSTANCE_SOCKET` on standard/full) at a fresh temp dir, seed fixed notes
+  and light settings, fix the logical window size with
+  `GPUI_KIT_DRIVER_SIZE=960x640`, and send `frame 8` before each screenshot.
+  With the same seed on the same host the PNGs are byte-identical across runs.
+  Never aim shot/perf at your real data directory.
+- **Stdout belongs to the driver.** It answers one JSON line per command.
+  Dry-run logging (`APP_DRY_RUN=1`) and warnings go to stderr so those replies
+  stay parseable; `shot.sh` asserts one `{"ok":true...}` reply per command.
+- **`secondary-` works in driver commands.** `key secondary-shift-p` and
+  `key secondary-,` go through `Keystroke::parse_with_os`, so palette and
+  settings shortcuts resolve per host OS like the bindings do.
+- **Previews are not baselines.** Driver screenshots use the host renderer
+  (Metal on macOS); approved baselines come only from the Linux container
+  renderer (`mise run screens`). Look at `target/shots/*.png` while iterating,
+  but approve changes in the container.
+- **`--locked` needs driver dependencies in `Cargo.lock`.** Enabling a feature
+  changes the `gpui-kit` dependency list in the lock file; the committed
+  `Cargo.lock` already lists the driver dependencies so both default and
+  `--features driver` builds pass `--locked`. If a future gpui-kit release
+  changes them, build once without `--locked` in a generated project and copy
+  the resulting `gpui-kit` block back into the template lock file.
+- **Latency numbers include a settled frame.** Driver replies to `click` and
+  `key` wait for one rendered frame, so `key_ms` / `click_ms` in
+  `target/perf/baseline.txt` measure dispatch + repaint (~one frame), not raw
+  input handling. Compare medians on the same machine; the first launch right
+  after a build is an outlier.
 {% if preset != "minimal" %}
 ## Keybinding overrides need `Unbind` for stale keys
 

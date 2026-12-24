@@ -37,6 +37,14 @@ This is the primary guide for everyone working here, humans and coding agents.
   (id / label / sentence / keys / icon). Key bindings, menus, tooltips, the
   command palette and the keybindings settings page are derived from it — add
   an action there first.
+- Environment hooks live in `crates/app/src/env.rs` (`APP_THEME`,
+  `APP_DRY_RUN`) and `app_core::paths` (`APP_DATA_DIR`{% if preset != "minimal" %},
+  `APP_INSTANCE_SOCKET`{% endif %}). `APP_DRY_RUN=1` must keep every write in
+  memory and log `[dry-run] <Action>` to stderr; never print to stdout, where
+  `gpui_kit::driver` sends its JSON replies.
+- The app crate's `driver` cargo feature (`driver = ["gpui-kit/driver"]`) is
+  opt-in and off by default; `tools/shot.sh` and `tools/perf.sh` enable it for
+  local previews only. Do not enable it in release builds.
 {% if preset != "minimal" %}
 - Standard/full add app modules: `palette.rs` (the command palette over
   the registry), `keybindings.rs` (shortcut overrides stored under
@@ -79,12 +87,20 @@ mise run app       # run the desktop window
 mise run quick     # fmt --check + clippy -D warnings + nextest
 mise run check     # full gate: same steps as CI (fmt, taplo, typos, clippy, nextest, build)
 mise run screens   # render notes light/dark PNG files in a Linux container (Docker, native arch)
+mise run shot      # deterministic driver previews in target/shots/ (local only; skips in CI)
+mise run perf      # startup / key / click latency baseline in target/perf/baseline.txt
+APP_DRY_RUN=1 mise run app   # drive mutating actions without writing any file
+APP_THEME=dark mise run app  # preview the dark palette without changing settings.json
 {% if preset != "minimal" %}
 mise exec -- lefthook install   # optional: pre-commit, commit-msg and pre-push hooks
 {% endif %}
 ```
 
 `mise run check` is the contract: if it is green locally, CI is green.
+`mise run shot` and `mise run perf` skip with exit 0 when `CI` is set or no
+desktop session exists (`DRIVER_HEADLESS=1` forces that path). Driver previews
+render on the host (Metal on macOS) and never replace `mise run screens`
+approval; see [docs/features.md](docs/features.md) for the hook table.
 
 ## Directory conventions
 
@@ -100,6 +116,7 @@ mise exec -- lefthook install   # optional: pre-commit, commit-msg and pre-push 
 {% endif %}
 | `crates/app/src/actions.rs` | Global action registry, bindings and menus. |
 | `crates/app/src/app.rs` | Root view, window setup, action handlers, module glue. |
+| `crates/app/src/env.rs` | `APP_THEME` and `APP_DRY_RUN` environment hooks. |
 | `crates/app/src/theme.rs` | `assets/theme.json` palettes and WCAG AA contrast tests. |
 | `crates/app/src/settings.rs` | Persisted settings that preserve unknown keys. |
 | `crates/app/src/notes.rs` | `NotesModel`: selection + mutations persisted via core. |
@@ -127,9 +144,14 @@ mise exec -- lefthook install   # optional: pre-commit, commit-msg and pre-push 
 | `.cargo/config.toml` | Enables sccache as the local rustc wrapper (`mise install` provides it). |
 | `tools/check-commit-msg.sh` | Conventional Commits subject check used by the commit-msg hook. |
 {% endif %}
-| `docs/adr/` | Architecture decisions (start with 0001 and 0002). |
+| `docs/adr/` | Architecture decisions (0001 build on gpui-kit, 0002 headless core + test layout, 0003 agent feedback loop). |
+| `docs/features.md` | Preset comparison, module inventory, features, commands and environment hooks. |
 | `docs/lessons.md` | GPUI pitfalls and workarounds. |
+| `.github/renovate.json` | Weekly Monday gpui-kit upgrade PR with release notes excerpt and checklist. |
 | `tools/rename.sh` | One-time project rename. |
+| `tools/shot.sh` | `mise run shot`: deterministic driver previews into `target/shots/` (local only; skips in CI/no desktop). |
+| `tools/perf.sh` | `mise run perf`: startup/key/click/screenshot latency baseline into `target/perf/baseline.txt`. |
+| `tools/driver-common.sh` | Shared build/skip/seeding helpers sourced by `shot.sh` and `perf.sh`. |
 | `tools/screens.sh` | Host entry for `mise run screens` and CI's `screens-linux` job. |
 | `tools/screens/Dockerfile` | Ubuntu 24.04 + lavapipe + pinned fonts; no Xvfb, native arch only. |
 
@@ -138,7 +160,12 @@ mise exec -- lefthook install   # optional: pre-commit, commit-msg and pre-push 
 1. Read the relevant ADR and `docs/lessons.md` before touching GPUI code.
 2. Make the smallest change; keep modules independent; test at the public seam
    (`as it.rs` / `#[gpui_kit::test]` for UI, `tests/it.rs` for core).
-3. Iterate with `mise run quick`; run `mise run check` before handing off. If
+3. Iterate with `mise run quick`; run `mise run check` before handing off. To
+   look at the real window without approving a baseline, run `mise run shot`
+   (`target/shots/*.png`; `mise run shot -- palette` on standard/full); to
+   measure startup and action latency run `mise run perf`
+   (`target/perf/baseline.txt`). Drive mutating actions with `APP_DRY_RUN=1` so
+   nothing is written, and preview the dark palette with `APP_THEME=dark`. If
    you changed the UI and have Docker, run `mise run screens` too (macOS
    nextest skips the `screens` target). On a standard/full failure, look at the
    red `target/screens/<name>.diff.png`, approve with `mise run screens --
@@ -148,6 +175,9 @@ mise exec -- lefthook install   # optional: pre-commit, commit-msg and pre-push 
 4. Record surprises in `docs/lessons.md` and decisions in `docs/adr/`.
 5. For GPUI/gpui-kit API facts, install the official skill rather than
    guessing or vendoring docs: `npx skills add longbridge/gpui-kit`.
+6. gpui-kit upgrades arrive as weekly Renovate PRs (`.github/renovate.json`);
+   follow the Monday routine in `docs/upgrading.md` (release notes → `mise run
+   check` → `mise run screens` → record breaks → merge).
 
 ## Optional `crates/cli`
 
@@ -197,6 +227,19 @@ harmless in a generated project.
   steps, the standard registry actions, the standard module wiring in
   `app.rs`/`lib.rs`/`paths.rs`/`tests/it.rs` and the standard CI lint step in
   `.github/workflows/ci.yml`.
+- Shell scripts that need per-preset Liquid use hash-prefixed Liquid
+  conditional comments (the same trick as `mise.toml`), so `bash -n` passes on
+  the template root; the
+  template lint job runs `bash -n` on every `tools/*.sh`. `.github/renovate.json`
+  is copied verbatim via `[template] exclude` because its triple-brace PR body
+  placeholders are not Liquid tags. `Cargo.lock` lists the `gpui-kit/driver`
+  dependencies so `--locked` builds work both with and without `--features
+  driver`; if a gpui-kit release changes them, regenerate the lock in a
+  generated project and copy the `gpui-kit` block back.
+- `tools/shot.sh`, `tools/perf.sh` and `tools/driver-common.sh` ship in every
+  preset (they need the app's `driver` cargo feature and a desktop session,
+  and skip in CI). Update `tools/templates-expected/<preset>.txt` for the
+  preset that changes when adding or moving any file.
 - Template self-check: `cargo install cargo-generate --locked --version 0.26.1`
   once, then `mise run templates-check` (all three presets, full gate:
   file tree + fmt, taplo, typos, standard gates, clippy, nextest, build) or

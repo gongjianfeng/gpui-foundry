@@ -21,8 +21,9 @@ ignore = [
 ]
 # Binary files are copied verbatim: running Liquid over a PNG corrupts it and
 # cargo-generate aborts the whole generation. `exclude` only skips template
-# rendering; pruning stays in the `ignore` lists below.
-exclude = ["crates/app/tests/screens/linux/*.png"]
+# rendering; pruning stays in the `ignore` lists below. The Renovate config is
+# excluded because its `{{{...}}}` PR body placeholders are not Liquid tags.
+exclude = ["crates/app/tests/screens/linux/*.png", ".github/renovate.json"]
 
 [placeholders.preset]
 type = "string"

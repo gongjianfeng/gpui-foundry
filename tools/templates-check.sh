@@ -301,6 +301,8 @@ for preset in "${PRESETS[@]}"; do
     "fmt|cargo fmt --all -- --check"
     "taplo|taplo fmt --check"
     "typos|typos"
+    "shell|for f in tools/*.sh; do bash -n \"\$f\" || exit 1; done"
+    "renovate|python3 -m json.tool .github/renovate.json > /dev/null"
   )
   if [ "$preset" != "minimal" ]; then
     steps+=(

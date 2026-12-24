@@ -126,7 +126,46 @@ after 8 settle frames, checked for size and non-blank colors, and written to
   `crates/app/tests/screens/linux/` — no Git LFS is used, and the ordinary
   checkout is enough for CI.
 
-## 6. Where your data lives
+## 6. Local previews, perf and environment hooks
+
+```sh
+mise run shot                      # main.png in target/shots/ (standard/full: also palette, settings)
+mise run shot -- palette           # capture one screen by name
+mise run perf                      # startup / key / click latency -> target/perf/baseline.txt
+```
+
+- **`mise run shot`** builds the app with its opt-in `driver` cargo feature,
+  launches the real debug app with a seeded temporary `APP_DATA_DIR`, sends
+  `windows`, `frame 8`, `screenshot` and `quit` over `GPUI_KIT_DRIVER=stdin`,
+  and writes PNGs to `target/shots/`. The seed and window size are fixed, so
+  repeated runs on the same machine are byte-identical. It never reads or
+  writes your notes or settings. It is a **local preview**: the host renderer
+  (Metal on macOS) differs from the Linux container that owns the approved
+  baselines, so use `mise run screens` to compare and approve.
+- **`mise run perf`** reuses the same harness and reports median/min/max for
+  `startup_ms` (launch to first `windows` reply), `key_ms` (`key
+  secondary-n`), `click_ms` (`click id:new-note`) and `screenshot_ms`. Raw
+  samples stay in `target/perf/runs.tsv`; the readable report is
+  `target/perf/baseline.txt`. Both are generated output and are not committed.
+- **Skips instead of failing.** When `CI` is set, or no desktop session is
+  available (macOS `launchctl print gui/<uid>` fails, Linux has neither
+  `DISPLAY` nor `WAYLAND_DISPLAY`), both commands print a skip reason and exit
+  0. `DRIVER_HEADLESS=1 mise run shot` forces that path. They never run in CI.
+- **Environment hooks** (all presets unless noted):
+
+  | Variable | Effect |
+  | --- | --- |
+  | `APP_DATA_DIR` | Data directory override (`notes.json`, `settings.json`{% if preset != "minimal" %}, `prefs.json`{% endif %}). |
+  | `APP_THEME` | `light`, `dark` or `system`: overrides the theme for the first frame without rewriting `settings.json`; unknown values are ignored. |
+  | `APP_DRY_RUN` | Truthy (`1`, `true`, `yes`, `on`): writes no files; mutating actions still update the window in memory and log `[dry-run] <Action>` to stderr (stdout stays clean for driver replies). |
+  {% if preset != "minimal" %}| `APP_INSTANCE_SOCKET` | Single-instance Unix socket path override. |
+  {% endif %}| `DRIVER_HEADLESS` | `1` forces `shot`/`perf` to take the no-desktop skip path. |
+
+  Example: `APP_DATA_DIR=/tmp/demo APP_THEME=dark APP_DRY_RUN=1 mise run app`
+  opens the dark palette against a disposable directory and refuses to write
+  anything. `docs/features.md` lists every hook and recorded dry-run action.
+
+## 7. Where your data lives
 
 - macOS: `~/Library/Application Support/{{project-name}}/`
 - Linux: `$XDG_DATA_HOME/{{project-name}}/` or
@@ -134,7 +173,7 @@ after 8 settle frames, checked for size and non-blank colors, and written to
 - Windows: `%APPDATA%\{{project-name}}\`
 
 Files: `notes.json` (the notes document) and `settings.json` (theme
-preference, the interface language and update-check preference, plus any
+preference{% if preset != "minimal" %}, the interface language and update-check preference{% endif %}, plus any
 unknown keys, preserved on save){% if preset != "minimal" %} and `prefs.json`
 (keybinding overrides under `keybindings`, also preserving unknown
 keys){% endif %}. Override the directory with `APP_DATA_DIR`:
@@ -150,7 +189,7 @@ path. The socket is Unix-only (Windows is experimental and does not implement
 hand-off). See [README.md](README.md) for the `app://` URL routes.
 {% endif %}
 
-## 7. Generating a project (if you are not already in one)
+## 8. Generating a project (if you are not already in one)
 
 ```sh
 cargo install cargo-generate --locked        # >= 0.23.14
@@ -165,7 +204,9 @@ undo/redo, i18n (English / Simplified Chinese), the About page with opt-in
 update checks (off by default){% if preset != "minimal" %}, single-instance
 hand-off and the `app://` URL scheme (`app://note/<id>`,
 `app://new?title=..&body=..`){% endif %}, plus the standard toolchain
-described above; `minimal` omits those files, tools and tasks.
+described above; `minimal` omits those files, tools and tasks. `full` reserves
+the release toolchain and the P3 ecosystem modules. `docs/features.md` compares
+the three presets.
 
 ## Troubleshooting
 
@@ -193,5 +234,19 @@ described above; `minimal` omits those files, tools and tasks.
 - **`screens` fails with "approved baseline is unusable"**: a new screen has
   no approved PNG yet, or the window size changed. Approve it with
   `mise run screens -- update`.
+- **`mise run shot` / `mise run perf` print "skipped"**: `CI` is set, or the
+  host has no desktop session (macOS `gui/<uid>` missing, Linux
+  `DISPLAY`/`WAYLAND_DISPLAY` unset), or `DRIVER_HEADLESS=1` is set. That is
+  the expected exit-0 skip path; run them from a local desktop terminal.
+- **`shot` / `perf` fail to build with the driver feature**: the app builds
+  with `--features driver` and `--locked`; make sure `Cargo.lock` is committed
+  and unchanged, then run `mise run check`. The driver needs a debug build.
+- **`shot: unknown screen`**: `main` exists on every preset; `palette` and
+  `settings` only on standard/full. Pass screen names after `--`:
+  `mise run shot -- main palette`.
+- **Weekly gpui-kit bump PR sits around**: Renovate (`.github/renovate.json`)
+  runs only on Mondays (UTC) and needs the Renovate app installed on the
+  repository. Follow the Monday routine in `docs/upgrading.md`; for other
+  dependencies use `cargo update -p <crate>` and `mise run check`.
 - **Slow first build**: dependencies are built without debug info and `png` /
   `fdeflate` at `opt-level = 3` (see root `Cargo.toml` profiles).
