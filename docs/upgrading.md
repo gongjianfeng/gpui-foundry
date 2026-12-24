@@ -32,7 +32,12 @@ toolchain. Read this before bumping versions.
 5. Run `mise run app` and click through: create a note, edit title and body,
    switch theme, delete a note, restart and confirm persistence.
 6. Run `mise run screens` (needs Docker) and inspect any changed PNG files; a
-   renderer or text-shaping change shows up here even when tests pass.
+   renderer or text-shaping change shows up here even when tests pass. On
+   standard/full a changed screen fails with `target/screens/<name>.diff.png`
+   (changed pixels in red); approve with `mise run screens -- update` and look
+   at every changed PNG under `crates/app/tests/screens/linux/` before
+   committing it. Without Docker, run the manual **Screens update** workflow
+   and download the `approved-screens` artifact instead.
 7. Write down every API break or workaround in `docs/lessons.md`, and update
    this file's checklist below if the shape repeats.
 

@@ -127,6 +127,36 @@ assets when an asset is actually read.
   the same renderer *and* fonts; the image installs `fonts-dejavu-core` and
   `fonts-noto-cjk`. Local runs outside the container may render differently —
   never use them to approve baselines.
+- **Compare and approve only in CI.** A run without `CI` writes
+  `target/screens/` renders but never compares or rewrites baselines; the
+  container sets `CI=1` and GitHub Actions sets it too. macOS skips before
+  rendering, so pixel comparison only happens in the Linux container.
+- **Compare only on the renderer that approved the baselines.** `CI` alone is
+  not enough on a plain runner: `test-linux` and the template self-check
+  exclude the `screens` binary with `-E 'not binary(screens)'`, because their
+  Mesa version and font set are not the `tools/screens/` image. The
+  screens-linux job runs `./tools/screens.sh`, the same image as local
+  approval. Do not "fix" a comparison failure by rendering in a second
+  environment — approve on the container renderer instead.
+- **The thresholds do different jobs.** `PIXEL_TOLERANCE = 24` (per channel)
+  absorbs anti-aliasing and font-hinting jitter. `CHANGED_SHARE = 0.002` is the
+  checking limit: above 0.2% changed pixels the test fails and writes
+  `target/screens/<name>.diff.png` (changed pixels red, unchanged dimmed to one
+  third). `UPDATE_SHARE = 0.0003` is an order of magnitude lower so
+  `GPUI_STACK_SHOTS=update` still rewrites real small changes for review, while
+  render noise does not churn the files. A missing or resized baseline is never
+  "close enough": checking fails and update writes it.
+- **Approval is explicit, human-reviewed, and never in CI.** Pass
+  `GPUI_STACK_SHOTS=update` (`mise run screens -- update`, or the manual
+  `screens-update` workflow when you have no Docker) to rewrite changed
+  baselines; the diff stays in `target/screens/` for review. Look at every
+  changed PNG under `crates/app/tests/screens/linux/` before committing. CI
+  only checks, so a stale baseline fails instead of silently approving.
+- **Baselines are plain PNGs, not Git LFS.** Keep
+  `crates/app/tests/screens/linux/` in the ordinary checkout so CI needs no
+  LFS step. `minimal` has no baselines: cargo-generate's `ignore` takes exact
+  paths, so adding a screen means listing each new PNG in
+  `[conditional.'preset == "minimal"'] ignore` and the expected trees.
 - **`HeadlessAppContext` is gpui 0.3.0 API.** Upstream gpui main replaced it
   with `TestAppContext::builder()...open_headless_window()`; when gpui-kit
   upgrades, migrate the capture helper in `tests/screens.rs` and re-approve

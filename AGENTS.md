@@ -21,8 +21,13 @@ This is the primary guide for everyone working here, humans and coding agents.
   `[[test]] name = "it"`. Put extra test files as modules under `tests/`. The
   app adds a second binary, `tests/screens.rs`, for offscreen screenshots: it
   starts a real headless renderer, prints a skip reason on macOS, and only
-  smoke-renders in `minimal` (non-blank assertion). With `CI` set, a missing
-  renderer fails the test instead of skipping.
+  smoke-renders in `minimal` (non-blank assertion). standard/full render
+  `notes`, `palette` and `settings` and, when `CI` is set, compare them against
+  the approved PNGs in `crates/app/tests/screens/linux/`; a changed screen
+  fails with `target/screens/<name>.diff.png`, and
+  `GPUI_STACK_SHOTS=update` (`mise run screens -- update`) approves new
+  baselines for hand review. With `CI` set, a missing renderer fails the test
+  instead of skipping.
 - All file writes go through `app_core::fsio` (temporary file + sync + rename)
   and its injectable faults. Domain mutations are `app_core::edit::Edit`
   values whose `apply` returns the inverse edit; `NotesModel` returns that
@@ -108,10 +113,13 @@ mise exec -- lefthook install   # optional: pre-commit, commit-msg and pre-push 
 | `crates/app/src/deep_link.rs` | `app://` URL parsing (`app://note/<id>`, `app://new?title=..&body=..`). |
 | `crates/app/src/instance.rs` | Single-instance start-up claim and the cross-thread inbox for forwarded launches. |
 | `crates/app/tests/standard.rs` | Interaction tests for the palette, keybindings, undo/redo, i18n, About/update checks, `app://` links and single-instance hand-off, unknown-key preservation and WCAG AA theme. |
+| `crates/app/tests/screens/approved.rs` | Approved-baseline comparison: thresholds, red diff images, CI/update gates and their unit tests. |
+| `crates/app/tests/screens/linux/` | Approved light/dark baseline PNGs for notes, palette and settings (plain files, no Git LFS; review every change by hand). |
+| `.github/workflows/screens-update.yml` | Manual workflow that runs `./tools/screens.sh update` and uploads the `approved-screens` artifact for developers without Docker. |
 {% endif %}
 | `crates/app/assets/` | `theme.json`, `icon.svg` served by `AppAssets`. |
 | `crates/*/tests/it.rs` | The single integration test binary per crate. |
-| `crates/app/tests/screens.rs` | Offscreen screenshot smoke (Linux container; skips on macOS); writes `target/screens/`. |
+| `crates/app/tests/screens.rs` | Offscreen screenshots (Linux container; skips on macOS): `minimal` smoke-renders the notes window, standard/full compare approved baselines; writes `target/screens/`. |
 {% if preset != "minimal" %}
 | `deny.toml` | cargo-deny policy: permissive license allow list, yanked deny, registry/git deny. |
 | `.gitleaks.toml` | gitleaks config (default rules; skips `target/` and `.git/`). |
@@ -131,8 +139,12 @@ mise exec -- lefthook install   # optional: pre-commit, commit-msg and pre-push 
 2. Make the smallest change; keep modules independent; test at the public seam
    (`as it.rs` / `#[gpui_kit::test]` for UI, `tests/it.rs` for core).
 3. Iterate with `mise run quick`; run `mise run check` before handing off. If
-   you changed the notes window and have Docker, run `mise run screens` too
-   (macOS nextest skips the `screens` target).
+   you changed the UI and have Docker, run `mise run screens` too (macOS
+   nextest skips the `screens` target). On a standard/full failure, look at the
+   red `target/screens/<name>.diff.png`, approve with `mise run screens --
+   update`, open every changed PNG under `crates/app/tests/screens/linux/`, and
+   commit; without Docker use the manual **Screens update** workflow and its
+   `approved-screens` artifact. A driver preview never replaces approval.
 4. Record surprises in `docs/lessons.md` and decisions in `docs/adr/`.
 5. For GPUI/gpui-kit API facts, install the official skill rather than
    guessing or vendoring docs: `npx skills add longbridge/gpui-kit`.
@@ -176,8 +188,11 @@ harmless in a generated project.
   `crates/app/src/i18n.rs`, `crates/app/src/keybindings.rs`,
   `crates/app/src/palette.rs` and `crates/app/tests/standard.rs`{% if preset != "minimal" %},
   plus `crates/app/src/deep_link.rs`, `crates/app/src/instance.rs`,
-  `crates/core/src/single_instance.rs` and
-  `crates/core/tests/single_instance.rs`{% endif %}.
+  `crates/core/src/single_instance.rs`,
+  `crates/core/tests/single_instance.rs`, `.github/workflows/screens-update.yml`,
+  `crates/app/tests/screens/approved.rs` and the six approved PNGs under
+  `crates/app/tests/screens/linux/` (ignore entries are exact paths, one per
+  PNG){% endif %}.
   Content conditionals in shared files cover the extra `mise.toml` tools/check
   steps, the standard registry actions, the standard module wiring in
   `app.rs`/`lib.rs`/`paths.rs`/`tests/it.rs` and the standard CI lint step in

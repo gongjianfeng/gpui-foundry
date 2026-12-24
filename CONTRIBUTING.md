@@ -46,17 +46,24 @@ it lists the house rules, module conventions and common commands.
   the same change. Do not add git fork patches; see `docs/upgrading.md`.
 - Architectural decisions get an ADR in `docs/adr/`; GPUI pitfalls and their
   workarounds go into `docs/lessons.md`.
-- Changes that affect the notes window should be checked with
-  `mise run screens` (Docker, native architecture). `minimal` is a smoke
-  render; standard/full compare against approved PNG files, and new baselines
-  are approved with `mise run screens -- update` and reviewed by hand before
-  they are committed.
+- Changes that affect the UI should be checked with `mise run screens`
+  (Docker, native architecture). `minimal` is a smoke render; standard/full
+  compare `notes`, `palette` and `settings` against the approved PNG files
+  under `crates/app/tests/screens/linux/`. On failure open the red
+  `target/screens/<name>.diff.png`, then approve with `mise run screens --
+  update`, open every changed PNG under `crates/app/tests/screens/linux/` and
+  commit it. Without Docker, run the manual **Screens update** workflow,
+  download the `approved-screens` artifact, copy it over the baseline
+  directory, review each image, and commit. `gpui_kit::driver` previews are
+  for looking only and never replace approval. Local runs without `CI` never
+  compare or rewrite baselines.
 
 ## Repository hygiene
 
 - Do not commit `target/` (including `target/screens/` renders), local data
   directories (`notes.json`, `settings.json`, `prefs.json`) or `mise.local.toml`. Approved baselines, when your preset has
-  them, live under `crates/app/tests/screens/linux/`.
+  them, live under `crates/app/tests/screens/linux/` and are committed as
+  plain PNG files (no Git LFS).
 - Secrets never belong in the repository; `SECURITY.md` explains reporting.
 
 ## Template maintenance

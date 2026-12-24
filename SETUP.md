@@ -77,16 +77,44 @@ mise run screens -- update  # approve changed baselines (standard/full)
 `mise run screens` builds `tools/screens/Dockerfile` (Ubuntu 24.04 + Mesa
 lavapipe + pinned fonts, no Xvfb), mounts the project into a **native
 architecture** container (never `--platform` emulation), sets `CI=1`, and runs
-the `screens` test target with nextest. The test renders the notes window in
-light and dark after 8 settle frames and writes `target/screens/notes.png` and
-`target/screens/notes-dark.png`. `minimal` only smoke-renders (non-blank
-assertion); standard/full compare against approved baselines and `-- update`
-rewrites them for hand review before you commit.
+the `screens` test target with nextest. Every screen is rendered light and dark
+after 8 settle frames, checked for size and non-blank colors, and written to
+`target/screens/<name>.png` / `<name>-dark.png`.
 
+- **`minimal`** is a smoke check: it renders the notes window only and never
+  compares baselines, and it ships no approved PNG files.
+- **standard/full** render `notes`, `palette` and `settings` (the keybindings
+  page) and compare each image against the approved PNGs in
+  `crates/app/tests/screens/linux/`. Comparison happens only when `CI` is set
+  (the container sets `CI=1`; GitHub Actions sets it too). Without `CI` a run
+  only writes renders to `target/screens/` — it never compares or rewrites a
+  baseline.
+- Thresholds: a pixel counts as changed when any channel differs by more than
+  24 (`PIXEL_TOLERANCE`); checking fails above 0.2% changed pixels
+  (`CHANGED_SHARE`) and writes `target/screens/<name>.diff.png` (changed pixels
+  red, the rest dimmed); `-- update` rewrites a baseline only above 0.03%
+  (`UPDATE_SHARE`), so real small changes are still written for review while
+  render noise does not churn files. A missing or resized baseline fails a
+  check and is written by `-- update`.
+- **Approving with Docker** (macOS or Linux):
+  1. `mise run screens`; on failure open every `target/screens/<name>.diff.png`.
+  2. `mise run screens -- update`; it rewrites the changed baselines and keeps
+     the diffs in `target/screens/` for review.
+  3. `git status` and open every changed PNG under
+     `crates/app/tests/screens/linux/` by hand.
+  4. Commit the PNGs you reviewed.
+- **Approving without Docker** (macOS developers): push your branch, manually
+  run the **Screens update** workflow (`.github/workflows/screens-update.yml`)
+  from the Actions tab, download the `approved-screens` artifact, copy its PNG
+  files over `crates/app/tests/screens/linux/`, review each changed image by
+  hand, and commit. The workflow runs `./tools/screens.sh update` on
+  `ubuntu-24.04`, the same container image as `screens-linux`.
+- **Not an approval**: `gpui_kit::driver` previews render with the host
+  renderer (Metal on macOS). They help you look at the UI, but they never
+  compare or rewrite baselines.
 - **macOS**: `cargo nextest run --workspace` includes the `screens` target,
   which prints a skip reason and passes (GPUI's Mac platform can only be created
-  on the main thread). Use `mise run screens` for real renders; it needs Docker
-  (OrbStack or Docker Desktop).
+  on the main thread). Pixel comparison happens only in the Linux container.
 - **Linux**: without the `CI` environment variable a missing renderer prints a
   skip reason; with `CI` set it fails loudly instead of skipping. Install
   `mesa-vulkan-drivers` or use the container.
@@ -94,9 +122,9 @@ rewrites them for hand review before you commit.
   uploads `target/screens/` when it fails. Locally, look in `target/screens/`;
   outputs are owned by your user again after the container exits.
 - `target/screens/` is generated output and is not committed. Approved
-  baselines (standard/full) live under `crates/app/tests/screens/linux/` and are
-  reviewed one by one before committing. Local `mise run screens` without
-  `CI=1` never rewrites them.
+  baselines are committed as plain PNG files under
+  `crates/app/tests/screens/linux/` — no Git LFS is used, and the ordinary
+  checkout is enough for CI.
 
 ## 6. Where your data lives
 
@@ -156,5 +184,14 @@ described above; `minimal` omits those files, tools and tasks.
 - **`mise run screens` says Docker is required**: install OrbStack or Docker
   Desktop. The script runs a native-architecture container and never uses
   `--platform` emulation.
+- **`screens` fails with "N of pixels changed" (standard/full)**: the UI
+  differs from the approved baseline. Open `target/screens/<name>.diff.png`
+  (changed pixels red); if the change is intended, run `mise run screens --
+  update`, look at every changed PNG under `crates/app/tests/screens/linux/`,
+  and commit them. Without Docker, run the **Screens update** workflow and
+  download the `approved-screens` artifact.
+- **`screens` fails with "approved baseline is unusable"**: a new screen has
+  no approved PNG yet, or the window size changed. Approve it with
+  `mise run screens -- update`.
 - **Slow first build**: dependencies are built without debug info and `png` /
   `fdeflate` at `opt-level = 3` (see root `Cargo.toml` profiles).

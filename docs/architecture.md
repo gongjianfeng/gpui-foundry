@@ -170,20 +170,30 @@ command line.
   retry, theme toggle + settings, action dispatch, bindings, and a
   `VisualTestContext` flow.
 - `crates/app/tests/screens.rs`: a separate test binary for offscreen
-  screenshots. It opens the real notes window via `gpui_kit::open_window` with
+  screenshots. It opens the real window via `gpui_kit::open_window` with
   `app::window_options()` (focus/show off) in `HeadlessAppContext` +
   `current_headless_renderer()` (Mesa lavapipe inside `tools/screens/`),
-  settles 8 frames, captures light and dark, asserts more than two distinct
-  colors, and writes `target/screens/<screen>.png` / `<screen>-dark.png`.
-  Seeded `notes.json` and `settings.json` drive the content and theme; assets
-  come from `AppAssets`. On macOS it prints a skip reason and passes; with `CI`
-  set and no renderer it fails instead of skipping.
+  settles 8 frames, captures light and dark, asserts the expected size and more
+  than two distinct colors, and writes `target/screens/<screen>.png` /
+  `<screen>-dark.png`. Seeded `notes.json` and `settings.json` drive the
+  content and theme; assets come from `AppAssets`. On macOS it prints a skip
+  reason and passes; with `CI` set and no renderer it fails instead of
+  skipping. `minimal` captures the notes window only as a smoke check;
+  standard/full also open the palette (`AppView::open_palette`) and the
+  keybindings settings page (`AppView::open_keybindings`).
 - Unit tests in each module cover its pure pieces (contrast, hex parsing,
   settings key preservation and generic `set`, registry uniqueness, asset
   lookup, model inverses and rollback{% if preset != "minimal" %},
   keybinding override persistence, captured-keystroke mapping, history stacks,
   i18n completeness and update-check state{% endif %}).
 {% if preset != "minimal" %}
+- `crates/app/tests/screens/approved.rs` compares each standard/full capture
+  with its approved PNG when `CI` is set: `PIXEL_TOLERANCE = 24`,
+  `CHANGED_SHARE = 0.002` (failure and red `<name>.diff.png`),
+  `UPDATE_SHARE = 0.0003` (`GPUI_STACK_SHOTS=update` rewrites the baseline
+  above it), missing or resized baselines failing in check mode. Without `CI`
+  it is a no-op (renders are saved only). Its unit tests cover the pure
+  thresholds, diff image and file outcomes on any OS.
 - `crates/app/tests/standard.rs` (included from `tests/it.rs`) covers the
   palette (shortcut open, registry rows and key hints, filtering, Enter and
   click execution, close action and Escape), the keybindings page (rebind,
@@ -220,10 +230,21 @@ command line.
 `fonts-dejavu-core`, `fonts-noto-cjk`; no Xvfb), mounts the project into a
 native-architecture container, sets `CI=1`, runs the `screens` target with
 nextest, and chowns `target/screens/` and the build cache back before exiting.
-CI's `screens-linux` job calls the same script. `minimal` only smoke-renders;
-standard/full compare against approved baselines under
-`crates/app/tests/screens/linux/`, approved by hand after
-`mise run screens -- update`. The test deliberately ignores
+CI's `screens-linux` job calls the same script. `minimal` only smoke-renders.
+standard/full render `notes`, `palette` and `settings` (light and dark) and,
+only when `CI` is set, compare against the approved PNGs under
+`crates/app/tests/screens/linux/` (committed as plain files, no Git LFS).
+Changed pixels above `CHANGED_SHARE` fail and write
+`target/screens/<name>.diff.png`; `mise run screens -- update` rewrites
+changed baselines above `UPDATE_SHARE` and keeps the diff for review. Every
+changed PNG is reviewed by hand before committing. Developers without Docker
+run the manual `.github/workflows/screens-update.yml` workflow, download the
+`approved-screens` artifact and copy it over the baseline directory. Without
+`CI`, a run never compares or rewrites baselines. Because a plain Linux runner
+is not the renderer that approved the baselines, the generated `test-linux`
+job and the template self-check exclude the `screens` binary
+(`-E 'not binary(screens)'`); the screens-linux job and `mise run screens`
+compare on the container image. The test deliberately ignores
 `CARGO_TARGET_DIR` for its output: the container points that at
 `target/linux-<arch>` for build artifacts, while screenshots always go to
 `<repo>/target/screens/`.

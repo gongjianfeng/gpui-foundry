@@ -59,7 +59,7 @@ before sending changes.
 | `mise run app` | Run the desktop application. |
 | `mise run quick` | Fast gate: `cargo fmt --check`, clippy `-D warnings`, nextest. |
 | `mise run check` | Full gate, identical to CI: fmt, taplo, typos, clippy, nextest, build{% if preset != "minimal" %}, plus `cargo machete`, `cargo deny check`, `gitleaks` and `lefthook validate`{% endif %}. |
-| `mise run screens` | Render notes light/dark PNG files offscreen in a Linux container (needs Docker, native arch). |
+| `mise run screens` | Render light/dark PNG files offscreen in a Linux container (needs Docker, native arch); standard/full compare approved baselines, `mise run screens -- update` approves. |
 {% if preset != "minimal" %}
 | `mise exec -- lefthook install` | Install the pre-commit (fmt + gitleaks), commit-msg (conventional commits) and pre-push (nextest `prepush`) hooks. |
 {% endif %}
@@ -124,14 +124,20 @@ links reaching the running window through the Unix socket, unknown-key
 preservation and the WCAG AA theme. `crates/core/tests/single_instance.rs`
 covers the socket protocol itself{% endif %}.
 
-The `screens` target renders the notes window in light and dark through
-`HeadlessAppContext` + `current_headless_renderer()` (Mesa lavapipe in the
-container), asserts the image is not blank, and writes `target/screens/notes.png`
-and `target/screens/notes-dark.png`. On macOS it prints a skip reason and
-passes; `mise run screens` runs it in the Linux container, the same script and
-image as CI's `screens-linux` job. `minimal` is a smoke check; standard/full
-add approved-baseline comparison, approved by hand with
-`mise run screens -- update`.
+The `screens` target renders light and dark PNGs through `HeadlessAppContext` +
+`current_headless_renderer()` (Mesa lavapipe in the container), asserts the
+image size and that it is not blank, and writes `target/screens/<name>.png` /
+`<name>-dark.png`. On macOS it prints a skip reason and passes; `mise run
+screens` runs it in the Linux container, the same script and image as CI's
+`screens-linux` job. `minimal` is a smoke check for the notes window only.
+standard/full render `notes`, `palette` and `settings` and, when `CI` is set,
+compare them against the approved PNGs in `crates/app/tests/screens/linux/`
+(plain files, no Git LFS). A changed screen fails with a red
+`target/screens/<name>.diff.png`; approve the new look with `mise run screens
+-- update` (Docker), or run the manual **Screens update** workflow
+(`.github/workflows/screens-update.yml`) and download the `approved-screens`
+artifact when you have no Docker. Review every changed PNG by hand before
+committing it. A local run without `CI` never compares or rewrites baselines.
 
 ## Rename
 
