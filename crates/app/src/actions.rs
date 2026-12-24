@@ -6,8 +6,24 @@
 //! action means adding one entry and one handler in [`crate::app`].
 
 use gpui_kit::{Action, App, KeyBinding, Menu, MenuItem};
+{% if preset != "minimal" %}
+use std::collections::BTreeMap;
+{% endif %}
 
-gpui_kit::actions!(notes, [NewNote, DeleteNote, ToggleTheme, Quit]);
+gpui_kit::actions!(
+    notes,
+    [
+        NewNote,
+        DeleteNote,
+        ToggleTheme,
+        Quit,
+        {% if preset != "minimal" %}
+        OpenPalette,
+        ClosePalette,
+        OpenKeybindings,
+        {% endif %}
+    ]
+);
 
 /// Identifier of the "New Note" action.
 pub const NEW_NOTE: &str = "new-note";
@@ -17,6 +33,14 @@ pub const DELETE_NOTE: &str = "delete-note";
 pub const TOGGLE_THEME: &str = "toggle-theme";
 /// Identifier of the "Quit" action.
 pub const QUIT: &str = "quit";
+{% if preset != "minimal" %}
+/// Identifier of the "Command Palette" action.
+pub const OPEN_PALETTE: &str = "open-palette";
+/// Identifier of the "Close Command Palette" action.
+pub const CLOSE_PALETTE: &str = "close-palette";
+/// Identifier of the "Keyboard Shortcuts" action.
+pub const OPEN_KEYBINDINGS: &str = "open-keybindings";
+{% endif %}
 
 /// One action's metadata.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +88,29 @@ pub const ACTIONS: &[ActionDef] = &[
         keys: &["secondary-q"],
         icon: "log-out",
     },
+    {% if preset != "minimal" %}
+    ActionDef {
+        id: OPEN_PALETTE,
+        label: "Command Palette",
+        sentence: "Open the command palette",
+        keys: &["secondary-shift-p"],
+        icon: "command",
+    },
+    ActionDef {
+        id: CLOSE_PALETTE,
+        label: "Close Command Palette",
+        sentence: "Close the command palette",
+        keys: &["escape"],
+        icon: "x",
+    },
+    ActionDef {
+        id: OPEN_KEYBINDINGS,
+        label: "Keyboard Shortcuts",
+        sentence: "Customize keyboard shortcuts",
+        keys: &["secondary-,"],
+        icon: "keyboard",
+    },
+    {% endif %}
 ];
 
 /// Looks up an action definition by identifier.
@@ -97,6 +144,11 @@ pub fn action_for(id: &str) -> Option<Box<dyn Action>> {
         DELETE_NOTE => Some(Box::new(DeleteNote)),
         TOGGLE_THEME => Some(Box::new(ToggleTheme)),
         QUIT => Some(Box::new(Quit)),
+        {% if preset != "minimal" %}
+        OPEN_PALETTE => Some(Box::new(OpenPalette)),
+        CLOSE_PALETTE => Some(Box::new(ClosePalette)),
+        OPEN_KEYBINDINGS => Some(Box::new(OpenKeybindings)),
+        {% endif %}
         _ => None,
     }
 }
@@ -117,6 +169,86 @@ pub fn bindings(cx: &App) -> Vec<KeyBinding> {
         })
         .collect()
 }
+{% if preset != "minimal" %}
+/// User key overrides: action id -> replacement key strokes.
+pub type KeyOverrides = BTreeMap<String, Vec<String>>;
+
+fn effective_keys(def: &ActionDef, overrides: &KeyOverrides) -> Vec<String> {
+    overrides
+        .get(def.id)
+        .cloned()
+        .unwrap_or_else(|| def.keys.iter().map(|key| (*key).to_owned()).collect())
+}
+
+fn unbind_key(cx: &App, action: &dyn Action, key: &str) -> Option<KeyBinding> {
+    let name = action.name().to_owned();
+    KeyBinding::load(
+        key,
+        Box::new(gpui_kit::Unbind(name.into())),
+        None,
+        true,
+        None,
+        cx,
+    )
+    .ok()
+}
+
+fn override_bindings(cx: &App, previous: &KeyOverrides, next: &KeyOverrides) -> Vec<KeyBinding> {
+    let mut bindings = Vec::new();
+    for def in ACTIONS {
+        let Some(action) = action_for(def.id) else {
+            continue;
+        };
+        let previous_keys = effective_keys(def, previous);
+        let next_keys = effective_keys(def, next);
+        for key in &next_keys {
+            if let Ok(binding) = KeyBinding::load(key, action.boxed_clone(), None, true, None, cx) {
+                bindings.push(binding);
+            }
+        }
+        let mut stale: Vec<&str> = def.keys.to_vec();
+        for key in &previous_keys {
+            if !stale.contains(&key.as_str()) {
+                stale.push(key.as_str());
+            }
+        }
+        for key in stale {
+            if next_keys.iter().any(|active| active == key) {
+                continue;
+            }
+            if let Some(unbind) = unbind_key(cx, action.as_ref(), key) {
+                bindings.push(unbind);
+            }
+        }
+    }
+    bindings
+}
+
+/// Builds key bindings from the registry with user overrides applied.
+///
+/// Each overridden action uses its replacement keys; its defaults that are no
+/// longer effective are unbound.
+#[must_use]
+pub fn bindings_with_overrides(cx: &App, overrides: &KeyOverrides) -> Vec<KeyBinding> {
+    override_bindings(cx, &KeyOverrides::new(), overrides)
+}
+
+/// Applies a change from `previous` to `next` overrides at runtime.
+///
+/// New bindings are appended after the defaults so they take precedence, and
+/// keys that are no longer effective are unbound for the affected action.
+pub fn apply_overrides(cx: &mut App, previous: &KeyOverrides, next: &KeyOverrides) {
+    let bindings = override_bindings(cx, previous, next);
+    cx.bind_keys(bindings);
+}
+
+/// Registers key bindings (with overrides) and application menus for `app_name`.
+pub fn register_with_overrides(cx: &mut App, app_name: &str, overrides: &KeyOverrides) {
+    let bindings = bindings_with_overrides(cx, overrides);
+    cx.bind_keys(bindings);
+    cx.set_menus(menus(app_name));
+}
+{% endif %}
 
 /// Builds the application menu from the registry.
 #[must_use]
@@ -132,21 +264,39 @@ pub fn menus(app_name: &str) -> Vec<Menu> {
             disabled: false,
         })
     };
-    vec![
+    let menus = vec![
         Menu::new(app_name.to_owned()).items(
             [item(NEW_NOTE), item(TOGGLE_THEME), Some(MenuItem::separator()), item(QUIT)]
                 .into_iter()
                 .flatten(),
         ),
         Menu::new("Edit").items([item(DELETE_NOTE)].into_iter().flatten()),
-    ]
+    ];
+    {% if preset != "minimal" %}
+    let mut menus = menus;
+    menus.push(Menu::new("View").items(
+        [
+            item(OPEN_PALETTE),
+            item(CLOSE_PALETTE),
+            Some(MenuItem::separator()),
+            item(OPEN_KEYBINDINGS),
+        ]
+        .into_iter()
+        .flatten(),
+    ));
+    {% endif %}
+    menus
 }
 
 /// Registers key bindings and application menus for `app_name`.
 pub fn register(cx: &mut App, app_name: &str) {
+    {% if preset != "minimal" %}
+    register_with_overrides(cx, app_name, &KeyOverrides::new());
+    {% else %}
     let bindings = bindings(cx);
     cx.bind_keys(bindings);
     cx.set_menus(menus(app_name));
+    {% endif %}
 }
 
 #[cfg(test)]
@@ -185,7 +335,11 @@ mod tests {
     #[test]
     fn menus_are_built_from_the_registry() {
         let menus = menus("demo");
+        {% if preset != "minimal" %}
+        assert_eq!(menus.len(), 3);
+        {% else %}
         assert_eq!(menus.len(), 2);
+        {% endif %}
         assert_eq!(menus[0].name, "demo");
         let file_labels: Vec<_> = menus[0]
             .items
@@ -196,5 +350,20 @@ mod tests {
             })
             .collect();
         assert_eq!(file_labels, vec!["New Note", "Toggle Theme", "Quit"]);
+        {% if preset != "minimal" %}
+        assert_eq!(menus[2].name, "View");
+        let view_labels: Vec<_> = menus[2]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action { name, .. } => Some(name.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            view_labels,
+            vec!["Command Palette", "Close Command Palette", "Keyboard Shortcuts"]
+        );
+        {% endif %}
     }
 }

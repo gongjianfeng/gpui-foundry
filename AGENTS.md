@@ -28,8 +28,18 @@ This is the primary guide for everyone working here, humans and coding agents.
   values whose `apply` returns the inverse edit (used for undo/redo and for
   rolling back failed saves).
 - Actions live in the registry in `crates/app/src/actions.rs`
-  (id / label / sentence / keys / icon). Key bindings, menus and tooltips are
-  derived from it — add an action there first.
+  (id / label / sentence / keys / icon). Key bindings, menus, tooltips, the
+  command palette and the keybindings settings page are derived from it — add
+  an action there first.
+{% if preset != "minimal" %}
+- Standard/full add two app modules: `palette.rs` (the command palette over
+  the registry) and `keybindings.rs` (shortcut overrides stored under
+  `keybindings` in `prefs.json`, preserving unknown keys). Overrides are
+  applied to the keymap through `actions::apply_overrides`. `mise run check`
+  also runs `cargo machete`, `cargo deny check`, `gitleaks` and
+  `lefthook validate`; install the Git hooks once with
+  `mise exec -- lefthook install`.
+{% endif %}
 - Before changing GPUI-facing code, read [docs/lessons.md](docs/lessons.md).
 
 ## Common commands
@@ -40,6 +50,9 @@ mise run app       # run the desktop window
 mise run quick     # fmt --check + clippy -D warnings + nextest
 mise run check     # full gate: same steps as CI (fmt, taplo, typos, clippy, nextest, build)
 mise run screens   # render notes light/dark PNG files in a Linux container (Docker, native arch)
+{% if preset != "minimal" %}
+mise exec -- lefthook install   # optional: pre-commit, commit-msg and pre-push hooks
+{% endif %}
 ```
 
 `mise run check` is the contract: if it is green locally, CI is green.
@@ -59,9 +72,21 @@ mise run screens   # render notes light/dark PNG files in a Linux container (Doc
 | `crates/app/src/settings.rs` | Persisted settings that preserve unknown keys. |
 | `crates/app/src/notes.rs` | `NotesModel`: selection + mutations persisted via core. |
 | `crates/app/src/error_page.rs` | Fallback view when `notes.json` cannot load. |
+{% if preset != "minimal" %}
+| `crates/app/src/palette.rs` | Command palette overlay over the action registry. |
+| `crates/app/src/keybindings.rs` | Shortcut overrides in `prefs.json` and the keybindings settings page. |
+| `crates/app/tests/standard.rs` | Interaction tests for the palette, keybindings and WCAG AA theme. |
+{% endif %}
 | `crates/app/assets/` | `theme.json`, `icon.svg` served by `AppAssets`. |
 | `crates/*/tests/it.rs` | The single integration test binary per crate. |
 | `crates/app/tests/screens.rs` | Offscreen screenshot smoke (Linux container; skips on macOS); writes `target/screens/`. |
+{% if preset != "minimal" %}
+| `deny.toml` | cargo-deny policy: permissive license allow list, yanked deny, registry/git deny. |
+| `.gitleaks.toml` | gitleaks config (default rules; skips `target/` and `.git/`). |
+| `lefthook.yml` | pre-commit (fmt + gitleaks), commit-msg (conventional commits), pre-push (nextest `prepush`). |
+| `.cargo/config.toml` | Enables sccache as the local rustc wrapper (`mise install` provides it). |
+| `tools/check-commit-msg.sh` | Conventional Commits subject check used by the commit-msg hook. |
+{% endif %}
 | `docs/adr/` | Architecture decisions (start with 0001 and 0002). |
 | `docs/lessons.md` | GPUI pitfalls and workarounds. |
 | `tools/rename.sh` | One-time project rename. |
@@ -108,13 +133,26 @@ harmless in a generated project.
   names on Liquid. In `mise.toml` the tag lines are prefixed with `#` so the
   template repository's own `mise.toml` is valid TOML (`mise run
   templates-check` must work); the rendered project simply keeps empty `#`
-  comment lines.
+  comment lines. In `.github/workflows/ci.yml`, GitHub Actions expressions are
+  wrapped in Liquid `raw`/`endraw` tags: cargo-generate skips a file's Liquid
+  rendering entirely when an unescaped GitHub expression makes the Liquid
+  parse fail, which would leave condition tags in generated projects.
+- Standard/full files are pruned in `minimal` through
+  `[conditional.'preset == "minimal"'] ignore`: `.cargo/config.toml`,
+  `.gitleaks.toml`, `deny.toml`, `lefthook.yml`, `tools/check-commit-msg.sh`,
+  `crates/app/src/keybindings.rs`, `crates/app/src/palette.rs` and
+  `crates/app/tests/standard.rs`. Content conditionals in shared files cover
+  the extra `mise.toml` tools/check steps, the new registry actions, the
+  palette/keybindings wiring in `app.rs`/`lib.rs` and the standard CI lint
+  step in `.github/workflows/ci.yml`.
 - Template self-check: `cargo install cargo-generate --locked --version 0.26.1`
   once, then `mise run templates-check` (all three presets, full gate:
-  file tree + fmt, taplo, typos, clippy, nextest, build) or
+  file tree + fmt, taplo, typos, standard gates, clippy, nextest, build) or
   `mise run templates-check -- minimal` / `mise run templates-check -- minimal
-  --static` for a single preset. It also checks `-d preset=bogus` fails and
-  that the silent default is minimal.
+  --static` for a single preset. Standard/full add `cargo machete`,
+  `cargo deny check`, `gitleaks` and `lefthook validate` (and sccache for the
+  compile steps), mirroring the generated project's `mise run check`. It also
+  checks `-d preset=bogus` fails and that the silent default is minimal.
 - Template CI is `.github/workflows/templates.yml` (lint, test-linux,
   test-macos, templates-matrix, screens-linux; push to main, pull requests and
   manual dispatch). `.github/workflows/ci.yml` is a template file: in the

@@ -125,3 +125,25 @@ assets when an asset is actually read.
   with `TestAppContext::builder()...open_headless_window()`; when gpui-kit
   upgrades, migrate the capture helper in `tests/screens.rs` and re-approve
   baselines.
+{% if preset != "minimal" %}
+## Keybinding overrides need `Unbind` for stale keys
+
+GPUI's keymap is append-only: `bind_keys` never removes a binding, and a
+binding added later wins at the same context depth. Re-binding an action
+therefore means two things: append the new key binding, and append an
+`Unbind(action.name())` for every old key that is no longer effective. Without
+the `Unbind`, the default shortcut keeps working alongside the override; with
+it, `bindings_for_action` hides the stale key from the palette/tooltip hints.
+`actions::apply_overrides(previous, next)` does both from the previous and next
+override maps.
+
+## Capture new shortcuts with `intercept_keystrokes`
+
+Key bindings are dispatched before element `on_key_down` listeners, so a
+listener cannot stop a shortcut from firing while the keybindings page is
+capturing a new key. Register an app-level interceptor with
+`cx.intercept_keystrokes(...)` (view it through `WeakEntity::upgrade` so it can
+call the view) and call `cx.stop_propagation()` there while capturing; the
+interceptor runs before key binding resolution, so pressing an already-bound
+key records it instead of triggering the action.
+{% endif %}

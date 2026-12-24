@@ -142,6 +142,26 @@ if [ "$STATIC" -eq 0 ]; then
     fail "cargo-nextest on PATH"
   fi
 fi
+NEEDS_STANDARD=0
+for preset in "${PRESETS[@]}"; do
+  if [ "$preset" != "minimal" ]; then NEEDS_STANDARD=1; fi
+done
+if [ "$NEEDS_STANDARD" -eq 1 ]; then
+  for tool in cargo-deny cargo-machete gitleaks lefthook; do
+    if command -v "$tool" >/dev/null 2>&1; then
+      pass "$tool on PATH ($("$tool" --version 2>&1 | head -n 1))"
+    else
+      fail "$tool on PATH"
+    fi
+  done
+  if [ "$STATIC" -eq 0 ]; then
+    if command -v sccache >/dev/null 2>&1; then
+      pass "sccache on PATH ($(sccache --version 2>&1 | head -n 1))"
+    else
+      fail "sccache on PATH"
+    fi
+  fi
+fi
 echo "work dir: $WORK_DIR"
 echo "target dir: $CARGO_TARGET_DIR"
 
@@ -277,17 +297,21 @@ for preset in "${PRESETS[@]}"; do
     while IFS= read -r file; do note "leftover: ${file#"$dir"/}"; done <<<"$leftovers"
   fi
 
-  if [ "$STATIC" -eq 1 ]; then
-    steps=(
-      "fmt|cargo fmt --all -- --check"
-      "taplo|taplo fmt --check"
-      "typos|typos"
+  steps=(
+    "fmt|cargo fmt --all -- --check"
+    "taplo|taplo fmt --check"
+    "typos|typos"
+  )
+  if [ "$preset" != "minimal" ]; then
+    steps+=(
+      "machete|cargo machete"
+      "deny|cargo deny check"
+      "gitleaks|gitleaks dir --config .gitleaks.toml --no-banner --redact ."
+      "lefthook|lefthook validate"
     )
-  else
-    steps=(
-      "fmt|cargo fmt --all -- --check"
-      "taplo|taplo fmt --check"
-      "typos|typos"
+  fi
+  if [ "$STATIC" -eq 0 ]; then
+    steps+=(
       "clippy|cargo clippy --workspace --all-targets --all-features --locked -- -D warnings"
       "nextest|cargo nextest run --workspace --locked"
       "build|cargo build --workspace --locked"

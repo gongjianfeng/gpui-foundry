@@ -12,7 +12,9 @@ it lists the house rules, module conventions and common commands.
    - core behavior in `crates/core/tests/it.rs` (plus module unit tests),
    - UI behavior in `crates/app/tests/it.rs` with `#[gpui_kit::test]`,
    - offscreen screenshots in `crates/app/tests/screens.rs`; run them with
-     `mise run screens` (needs Docker; they skip on macOS nextest).
+     `mise run screens` (needs Docker; they skip on macOS nextest){% if preset != "minimal" %},
+   - command palette, keybindings persistence and theme contrast in
+     `crates/app/tests/standard.rs`{% endif %}.
 4. Run `mise run quick` while iterating and `mise run check` before pushing.
    CI (`.github/workflows/ci.yml`) runs the same checks on push to `main`, on
    pull requests and on manual dispatch; its `screens-linux` job runs
@@ -27,7 +29,15 @@ it lists the house rules, module conventions and common commands.
 - Keep `crates/core` free of GPUI and of `crates/app` (ADR 0002).
 - Keep app modules independent; wire new behavior in `crates/app/src/app.rs`.
 - New user-facing actions go through the registry in
-  `crates/app/src/actions.rs`, not ad-hoc bindings.
+  `crates/app/src/actions.rs`, not ad-hoc bindings. Keybindings overrides,
+  the palette and the settings page derive from the same entries.
+{% if preset != "minimal" %}
+- Keep the standard gates green: `deny.toml` allows only permissive licenses
+  (narrow exceptions aside), `cargo deny check` also denies yanked crates and
+  non-crates.io sources, `.gitleaks.toml` extends the default secret rules,
+  and `lefthook.yml` runs fmt + gitleaks on commit, the conventional-commit
+  check on commit messages and `nextest --profile prepush` on push.
+{% endif %}
 - Every file write goes through `app_core::fsio` and stays atomic.
 - `gpui-kit` stays pinned exactly (`=1.1.0`) and `Cargo.lock` is updated in
   the same change. Do not add git fork patches; see `docs/upgrading.md`.
@@ -42,7 +52,7 @@ it lists the house rules, module conventions and common commands.
 ## Repository hygiene
 
 - Do not commit `target/` (including `target/screens/` renders), local data
-  directories or `mise.local.toml`. Approved baselines, when your preset has
+  directories (`notes.json`, `settings.json`, `prefs.json`) or `mise.local.toml`. Approved baselines, when your preset has
   them, live under `crates/app/tests/screens/linux/`.
 - Secrets never belong in the repository; `SECURITY.md` explains reporting.
 

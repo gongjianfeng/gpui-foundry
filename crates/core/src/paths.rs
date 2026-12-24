@@ -59,6 +59,15 @@ impl AppPaths {
     pub fn settings_file(&self) -> PathBuf {
         self.data_dir.join("settings.json")
     }
+
+{% if preset != "minimal" %}
+    /// Returns the path of the user preferences file (`prefs.json`), which
+    /// holds keyboard shortcut overrides in the standard/full presets.
+    #[must_use]
+    pub fn prefs_file(&self) -> PathBuf {
+        self.data_dir.join("prefs.json")
+    }
+{% endif %}
 }
 
 fn default_data_dir(app_id: &str, lookup: &impl Fn(&str) -> Option<OsString>) -> PathBuf {
@@ -114,6 +123,14 @@ mod tests {
             PathBuf::from("/data/demo/settings.json")
         );
     }
+
+{% if preset != "minimal" %}
+    #[test]
+    fn prefs_file_lives_next_to_settings() {
+        let paths = AppPaths::from_root("/data/demo");
+        assert_eq!(paths.prefs_file(), PathBuf::from("/data/demo/prefs.json"));
+    }
+{% endif %}
 
     #[test]
     fn app_data_dir_override_wins() {

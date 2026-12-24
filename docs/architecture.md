@@ -11,6 +11,10 @@ crates/core (app_core, no GPUI)            crates/app (lib `app` + thin main)
   notes      NotesStore (JSON + rollback)    notes      NotesModel (selection + mutations)
                                              settings   persisted JSON, unknown keys kept
                                              theme      light/dark palettes, AA contrast
+{% if preset != "minimal" %}
+                                             palette    command palette over the registry
+                                             keybindings shortcut overrides in prefs.json
+{% endif %}
 ```
 
 ## Layering
@@ -44,6 +48,24 @@ by the explicit lib name `app_core`; `core` never depends on `app` or GPUI
   `secondary-` resolved per OS, `menus` builds the application menu, and
   buttons read their label and tooltip from the same entries. Handlers live in
   `app.rs` for the concrete action types in the `notes` namespace.
+{% if preset != "minimal" %}
+  Standard adds `OpenPalette` (`secondary-shift-p`), `ClosePalette`
+  (`escape`) and `OpenKeybindings` (`secondary-,`) to the same registry; they
+  feed the View menu, the palette, the settings page and the keymap.
+- **Palette**: `palette.rs` wraps gpui-kit's `Command` component. `app.rs`
+  builds `PaletteEntry` values from `ACTIONS` and passes confirm/cancel
+  callbacks that close the overlay and restore focus. `Command` filters by
+  label and keywords, handles Up/Down/Enter/Escape, dispatches the row's
+  action and shows its active keybinding hint (including user overrides).
+- **Keybindings**: `keybindings.rs` stores overrides in `prefs.json` under
+  `keybindings` (action id → key strokes) via `fsio`, preserving unknown
+  top-level keys, unknown action ids and unexpected values. `app.rs` lists
+  the registry rows, captures the next keystroke through an app-level
+  `intercept_keystrokes` handler (so the captured key does not also trigger
+  an action), and calls `actions::apply_overrides` to append the new binding
+  and `Unbind` the stale keys. The prompt captures `secondary-` for the
+  platform's secondary modifier so saved bindings stay portable.
+{% endif %}
 - **Settings**: stored as a JSON object; this version reads `theme`
   (`system` / `light` / `dark`) and writes only that key, so unknown keys from
   newer versions survive a save.
@@ -60,7 +82,8 @@ by the explicit lib name `app_core`; `core` never depends on `app` or GPUI
 `~/Library/Application Support/<id>` on macOS, `$XDG_DATA_HOME/<id>` or
 `~/.local/share/<id>` on Linux, `%APPDATA%\<id>` on Windows. `APP_DATA_DIR`
 overrides it for tests and portable runs. `notes.json` and `settings.json`
-live there.
+live there{% if preset != "minimal" %}, along with `prefs.json` (keybinding
+overrides){% endif %}.
 
 ## Testing layout
 
@@ -81,7 +104,22 @@ live there.
   set and no renderer it fails instead of skipping.
 - Unit tests in each module cover its pure pieces (contrast, hex parsing,
   settings key preservation, registry uniqueness, asset lookup, model
-  rollback).
+  rollback{% if preset != "minimal" %}, keybinding override persistence and
+  captured-keystroke mapping{% endif %}).
+{% if preset != "minimal" %}
+- `crates/app/tests/standard.rs` (included from `tests/it.rs`) covers the
+  palette (shortcut open, registry rows and key hints, filtering, Enter and
+  click execution, close action and Escape), the keybindings page (rebind,
+  capture cancel, reset, unknown-key preservation, runtime shortcut
+  replacement, persisted override after a fresh app context, palette hint
+  update) and the WCAG AA contrast ratios of both palettes.
+- Standard/full gates: `mise run check` adds `cargo machete`,
+  `cargo deny check` (`deny.toml`), `gitleaks dir` (`.gitleaks.toml`) and
+  `lefthook validate`; `.cargo/config.toml` enables `sccache`. `lefthook.yml`
+  wires pre-commit (fmt + gitleaks), commit-msg (`tools/check-commit-msg.sh`)
+  and pre-push (`cargo nextest run --profile prepush`, whose `default-filter`
+  skips the `screens` binary). CI's lint job runs the same standard gates.
+{% endif %}
 
 ## Screenshots
 

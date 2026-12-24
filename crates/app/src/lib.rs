@@ -10,6 +10,11 @@
 //! - [`assets`]: embedded `theme.json` and `icon.svg`, layered over gpui-kit's
 //!   bundled icons.
 //! - [`error_page`]: the fallback view shown when the notes file cannot load.
+{% if preset != "minimal" %}
+//! - [`keybindings`]: shortcut overrides persisted to `prefs.json`, plus the
+//!   keybindings settings page.
+//! - [`palette`]: the command palette over the global action registry.
+{% endif %}
 //! - [`notes`]: the notes view model built on core `Edit` and `fsio`.
 //! - [`settings`]: persisted preferences that preserve unknown keys.
 //! - [`theme`]: light/dark palettes loaded from `assets/theme.json`.
@@ -18,6 +23,10 @@ pub mod actions;
 pub mod app;
 pub mod assets;
 pub mod error_page;
+{% if preset != "minimal" %}
+pub mod keybindings;
+pub mod palette;
+{% endif %}
 pub mod notes;
 pub mod settings;
 pub mod theme;

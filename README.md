@@ -9,6 +9,15 @@ theme, a global action registry, persisted settings, an error page, and a
 notes-like business layer (local JSON list with create/edit/delete) built on
 the headless `core` crate's reversible edits and atomic file I/O.
 
+{% if preset != "minimal" %}
+This project was generated with the **standard** preset. On top of minimal it
+adds a command palette driven by the same action registry, a keybindings
+settings page whose overrides persist to `prefs.json`, and the standard
+quality toolchain: `cargo machete`, `cargo deny check` (`deny.toml`),
+`gitleaks` (`.gitleaks.toml`), `lefthook` Git hooks and local `sccache`
+(`.cargo/config.toml`). `mise run check` runs all of them.
+{% endif %}
+
 > **Windows is experimental.** gpui-kit builds on Windows, but this template's
 > Windows path is not covered by CI yet. macOS 15+ (Xcode CLT) and Linux are
 > the supported platforms.
@@ -44,13 +53,20 @@ before sending changes.
 | --- | --- |
 | `mise run app` | Run the desktop application. |
 | `mise run quick` | Fast gate: `cargo fmt --check`, clippy `-D warnings`, nextest. |
-| `mise run check` | Full gate, identical to CI: fmt, taplo, typos, clippy, nextest, build. |
+| `mise run check` | Full gate, identical to CI: fmt, taplo, typos, clippy, nextest, build{% if preset != "minimal" %}, plus `cargo machete`, `cargo deny check`, `gitleaks` and `lefthook validate`{% endif %}. |
 | `mise run screens` | Render notes light/dark PNG files offscreen in a Linux container (needs Docker, native arch). |
+{% if preset != "minimal" %}
+| `mise exec -- lefthook install` | Install the pre-commit (fmt + gitleaks), commit-msg (conventional commits) and pre-push (nextest `prepush`) hooks. |
+{% endif %}
 | `APP_DATA_DIR=/tmp/notes mise run app` | Run against a disposable data directory. |
 
 Notes and settings live in the per-user data directory
 (`~/Library/Application Support/{{project-name}}` on macOS,
 `$XDG_DATA_HOME/{{project-name}}` on Linux). Set `APP_DATA_DIR` to override it.
+{% if preset != "minimal" %}
+Shortcut overrides live in `prefs.json` next to `settings.json`; unknown keys
+are preserved.
+{% endif %}
 
 ## Project layout
 
@@ -58,14 +74,20 @@ Notes and settings live in the per-user data directory
 crates/
   core/   # no GPUI: domain model, reversible Edit, atomic fsio, paths, notes JSON store
   app/    # gpui-kit window: lib + thin main; actions, app, theme, settings, notes, error_page, assets
+{% if preset != "minimal" %}
+           # + palette (command palette) and keybindings (shortcut overrides + settings page)
+deny.toml / .gitleaks.toml / lefthook.yml / .cargo/config.toml   # standard toolchain
+{% endif %}
 docs/     # ADRs, architecture, GPUI lessons, upgrade guide
-tools/    # rename.sh; screens.sh + screens/Dockerfile (Linux screenshot container)
+tools/    # rename.sh; screens.sh + screens/Dockerfile (Linux screenshot container){% if preset != "minimal" %}; check-commit-msg.sh{% endif %}
 ```
 
 Every crate has one integration test binary (`tests/it.rs`, `autotests = false`);
 the app adds a second binary, `tests/screens.rs`, for offscreen screenshots. The
 app's `it` tests run on GPUI's `TestPlatform` (no display server or GPU) and
-cover window interactions, persistence and the error page.
+cover window interactions, persistence and the error page{% if preset != "minimal" %};
+`tests/standard.rs` additionally covers the command palette, keybindings
+persistence and the WCAG AA theme{% endif %}.
 
 The `screens` target renders the notes window in light and dark through
 `HeadlessAppContext` + `current_headless_renderer()` (Mesa lavapipe in the

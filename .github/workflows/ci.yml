@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: "ci-{% raw %}${{ github.workflow }}-${{ github.ref }}{% endraw %}"
   cancel-in-progress: true
 
 env:
@@ -27,7 +27,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      generated: ${{ steps.detect.outputs.generated }}
+      generated: "{% raw %}${{ steps.detect.outputs.generated }}{% endraw %}"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: detect
@@ -64,6 +64,14 @@ jobs:
           mise exec -- cargo fmt --all -- --check
           mise exec -- taplo fmt --check
           mise exec -- typos
+#{% if preset != "minimal" %}
+      - name: Standard gates
+        run: |
+          mise exec -- cargo machete
+          mise exec -- cargo deny check
+          mise exec -- gitleaks dir --config .gitleaks.toml --no-banner --redact .
+          mise exec -- lefthook validate
+#{% endif %}
       - name: Clippy
         run: mise exec -- cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 

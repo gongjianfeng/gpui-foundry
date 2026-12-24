@@ -37,6 +37,10 @@ mise --version
 
 ```sh
 mise install      # rust 1.100.1, cargo-nextest, typos, taplo
+{% if preset != "minimal" %}
+mise install      # also installs cargo-deny, cargo-machete, gitleaks, lefthook and sccache
+mise exec -- lefthook install   # optional: pre-commit / commit-msg / pre-push hooks
+{% endif %}
 mise trust        # once, if mise asks you to trust this project config
 mise run app      # build and open the window
 ```
@@ -48,11 +52,20 @@ minutes; later builds are incremental.
 
 ```sh
 mise run quick    # fmt --check, clippy -D warnings, nextest
-mise run check    # quick + taplo fmt --check, typos, cargo build --locked
+mise run check    # quick + taplo fmt --check, typos, cargo build --locked{% if preset != "minimal" %},
+                  # plus cargo machete, cargo deny check, gitleaks and lefthook validate{% endif %}
 ```
 
 CI runs the same commands through `jdx/mise-action`; passing `mise run check`
 locally is the same gate as a pull request.
+{% if preset != "minimal" %}
+The standard toolchain adds `deny.toml` (cargo-deny: permissive licenses,
+yanked crates and non-crates.io sources denied), `.gitleaks.toml` (default
+secret rules, skipping `target/` and `.git/`), `lefthook.yml` and
+`.cargo/config.toml` (local `sccache`; `mise install` provides the binary).
+The commit-msg hook runs `tools/check-commit-msg.sh`, which accepts
+Conventional Commits subjects such as `feat(palette): add command palette`.
+{% endif %}
 
 ## 5. Screenshots
 
@@ -93,8 +106,9 @@ rewrites them for hand review before you commit.
 - Windows: `%APPDATA%\{{project-name}}\`
 
 Files: `notes.json` (the notes document) and `settings.json` (theme
-preference plus any unknown keys, preserved on save). Override the directory
-with `APP_DATA_DIR`:
+preference plus any unknown keys, preserved on save){% if preset != "minimal" %}
+and `prefs.json` (keybinding overrides under `keybindings`, also preserving
+unknown keys){% endif %}. Override the directory with `APP_DATA_DIR`:
 
 ```sh
 APP_DATA_DIR=/tmp/notes-demo mise run app
@@ -110,6 +124,9 @@ cargo generate --git <template-repo-url> -n my-app -d preset=minimal
 `preset` accepts `minimal` (default), `standard` and `full`. Preset-specific
 files that are not shipped are pruned at generation time. After generating,
 you can rename the project at any time with `./tools/rename.sh <new-name>`.
+`standard`/`full` add the command palette, the keybindings settings page and
+the standard toolchain described above; `minimal` omits those files, tools
+and tasks.
 
 ## Troubleshooting
 
