@@ -108,11 +108,6 @@ pub enum InstanceError {
         /// Underlying error.
         source: io::Error,
     },
-    /// The server listener was already taken by a previous `start` call.
-    AlreadyStarted {
-        /// Socket path.
-        path: PathBuf,
-    },
     /// Single-instance hand-off is only implemented for Unix sockets.
     UnsupportedPlatform,
 }
@@ -155,11 +150,6 @@ impl fmt::Display for InstanceError {
                 "single-instance: could not start listener for {}: {source}",
                 path.display()
             ),
-            Self::AlreadyStarted { path } => write!(
-                formatter,
-                "single-instance: server for {} was already started",
-                path.display()
-            ),
             Self::UnsupportedPlatform => {
                 write!(
                     formatter,
@@ -178,10 +168,7 @@ impl Error for InstanceError {
             | Self::Connect { source, .. }
             | Self::Io { source, .. }
             | Self::Spawn { source, .. } => Some(source),
-            Self::Protocol { .. }
-            | Self::Contended { .. }
-            | Self::AlreadyStarted { .. }
-            | Self::UnsupportedPlatform => None,
+            Self::Protocol { .. } | Self::Contended { .. } | Self::UnsupportedPlatform => None,
         }
     }
 }
@@ -201,12 +188,34 @@ mod unix {
     }
 
     /// Owns a bound listening socket until [`InstanceServer::start`] hands it
-    /// to a background thread (or the value is dropped, which removes the
-    /// socket file).
+    /// to a background thread. Dropping the value before `start` removes the
+    /// socket file.
     #[derive(Debug)]
     pub struct InstanceServer {
-        listener: Option<UnixListener>,
+        listener: UnixListener,
         path: PathBuf,
+        cleanup: SocketCleanup,
+    }
+
+    /// Removes the socket file on drop while still armed.
+    #[derive(Debug)]
+    struct SocketCleanup {
+        path: PathBuf,
+        armed: bool,
+    }
+
+    impl SocketCleanup {
+        fn disarm(&mut self) {
+            self.armed = false;
+        }
+    }
+
+    impl Drop for SocketCleanup {
+        fn drop(&mut self) {
+            if self.armed {
+                let _ = fs::remove_file(&self.path);
+            }
+        }
     }
 
     impl InstanceServer {
@@ -219,29 +228,29 @@ mod unix {
         ///
         /// # Errors
         ///
-        /// Returns [`InstanceError::Spawn`] when the listener thread cannot be
-        /// created (the socket file is removed in that case).
-        pub fn start<F>(mut self, mut on_message: F) -> Result<ServerHandle, InstanceError>
+        /// Returns [`InstanceError::Io`] when the listener cannot be set
+        /// non-blocking, and [`InstanceError::Spawn`] when the listener thread
+        /// cannot be created (the socket file is removed in both cases).
+        pub fn start<F>(self, mut on_message: F) -> Result<ServerHandle, InstanceError>
         where
             F: FnMut(Vec<String>) + Send + 'static,
         {
-            let Some(listener) = self.listener.take() else {
-                return Err(InstanceError::AlreadyStarted {
-                    path: self.path.clone(),
-                });
-            };
+            let Self {
+                listener,
+                path,
+                mut cleanup,
+            } = self;
             if let Err(source) = listener.set_nonblocking(true) {
-                let _ = fs::remove_file(&self.path);
+                // `cleanup` is still armed, so dropping it removes the socket.
                 return Err(InstanceError::Io {
                     op: "set nonblocking",
-                    path: self.path.clone(),
+                    path,
                     source,
                 });
             }
-            let path = self.path.clone();
+            let thread_path = path.clone();
             let shutdown = Arc::new(AtomicBool::new(false));
             let thread_shutdown = Arc::clone(&shutdown);
-            let thread_path = path.clone();
             let thread = thread::Builder::new()
                 .name("single-instance".to_owned())
                 .spawn(move || {
@@ -257,25 +266,18 @@ mod unix {
                     }
                 })
                 .map_err(|source| {
-                    let _ = fs::remove_file(&thread_path);
+                    // The armed cleanup removes the socket file when it drops.
                     InstanceError::Spawn {
                         path: thread_path,
                         source,
                     }
                 })?;
+            cleanup.disarm();
             Ok(ServerHandle {
                 shutdown,
                 thread: Some(thread),
                 path,
             })
-        }
-    }
-
-    impl Drop for InstanceServer {
-        fn drop(&mut self) {
-            if self.listener.take().is_some() {
-                let _ = fs::remove_file(&self.path);
-            }
         }
     }
 
@@ -337,8 +339,12 @@ mod unix {
                 match UnixListener::bind(path) {
                     Ok(listener) => {
                         return Ok(Acquire::Primary(InstanceServer {
-                            listener: Some(listener),
+                            listener,
                             path: path.to_path_buf(),
+                            cleanup: SocketCleanup {
+                                path: path.to_path_buf(),
+                                armed: true,
+                            },
                         }));
                     }
                     Err(error)
@@ -430,36 +436,42 @@ mod unix {
         }
     }
 
-    fn encode_request(args: &[String]) -> Result<String, InstanceError> {
+    /// Internal encoding/decoding failure. The public [`InstanceError`] adds
+    /// the socket path at the outermost boundary.
+    #[derive(Debug)]
+    enum MessageError {
+        Encode(serde_json::Error),
+        Decode(String),
+    }
+
+    impl fmt::Display for MessageError {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match self {
+                Self::Encode(error) => write!(formatter, "could not encode request: {error}"),
+                Self::Decode(message) => formatter.write_str(message),
+            }
+        }
+    }
+
+    fn encode_request(args: &[String]) -> Result<String, MessageError> {
         serde_json::to_string(&Request {
             args: args.to_vec(),
         })
-        .map_err(|error| InstanceError::Protocol {
-            path: PathBuf::new(),
-            message: format!("could not encode request: {error}"),
-        })
+        .map_err(MessageError::Encode)
     }
 
-    fn decode_request(line: &str) -> Result<Vec<String>, InstanceError> {
-        if line.len() > MAX_MESSAGE_BYTES {
-            return Err(InstanceError::Protocol {
-                path: PathBuf::new(),
-                message: format!("request exceeds {MAX_MESSAGE_BYTES} bytes"),
-            });
-        }
+    /// Decodes one newline-terminated request line.
+    ///
+    /// The [`MAX_MESSAGE_BYTES`] bound is enforced where the line is read
+    /// (`read_line` + `line_to_str`), so it is not repeated here.
+    fn decode_request(line: &str) -> Result<Vec<String>, MessageError> {
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
-            return Err(InstanceError::Protocol {
-                path: PathBuf::new(),
-                message: "empty request".to_owned(),
-            });
+            return Err(MessageError::Decode("empty request".to_owned()));
         }
         serde_json::from_str::<Request>(trimmed)
             .map(|request| request.args)
-            .map_err(|error| InstanceError::Protocol {
-                path: PathBuf::new(),
-                message: format!("invalid request JSON: {error}"),
-            })
+            .map_err(|error| MessageError::Decode(format!("invalid request JSON: {error}")))
     }
 
     fn read_line(stream: &UnixStream) -> io::Result<Vec<u8>> {
@@ -620,23 +632,28 @@ mod unix {
         fn decode_rejects_invalid_messages() {
             assert!(matches!(
                 decode_request("not json\n"),
-                Err(InstanceError::Protocol { .. })
+                Err(MessageError::Decode(_))
             ));
             assert!(matches!(
                 decode_request("{\"other\":[]}\n"),
-                Err(InstanceError::Protocol { .. })
+                Err(MessageError::Decode(_))
             ));
             assert!(matches!(
                 decode_request("\n"),
-                Err(InstanceError::Protocol { .. })
+                Err(MessageError::Decode(_))
             ));
-            let mut oversized = String::from("{\"args\":[\"");
-            oversized.push_str(&"x".repeat(MAX_MESSAGE_BYTES));
-            oversized.push_str("\"]}");
-            assert!(matches!(
-                decode_request(&oversized),
-                Err(InstanceError::Protocol { .. })
-            ));
+            assert!(
+                decode_request("{\"args\":[]}").is_ok(),
+                "the trimmed line does not need a trailing newline"
+            );
+        }
+
+        #[test]
+        fn message_errors_carry_a_usable_description() {
+            let error = decode_request("not json\n").unwrap_err();
+            assert!(error.to_string().contains("invalid request JSON"));
+            let empty = decode_request("\n").unwrap_err();
+            assert_eq!(empty.to_string(), "empty request");
         }
 
         #[test]
