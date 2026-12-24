@@ -3,9 +3,11 @@
 # modules, add them here and list them in `[conditional.'preset != "full"']
 # ignore` in cargo-generate.toml.
 # One relative path per line; keep sorted (`LC_ALL=C sort`).
+.cargo/config.toml
 .config/nextest.toml
 .github/workflows/ci.yml
 .gitignore
+.gitleaks.toml
 .taplo.toml
 AGENTS.md
 CLAUDE.md
@@ -24,14 +26,17 @@ crates/app/src/actions.rs
 crates/app/src/app.rs
 crates/app/src/assets.rs
 crates/app/src/error_page.rs
+crates/app/src/keybindings.rs
 crates/app/src/lib.rs
 crates/app/src/main.rs
 crates/app/src/notes.rs
+crates/app/src/palette.rs
 crates/app/src/settings.rs
 crates/app/src/theme.rs
 crates/app/tests/common/mod.rs
 crates/app/tests/it.rs
 crates/app/tests/screens.rs
+crates/app/tests/standard.rs
 crates/core/Cargo.toml
 crates/core/src/domain.rs
 crates/core/src/edit.rs
@@ -41,14 +46,17 @@ crates/core/src/notes.rs
 crates/core/src/paths.rs
 crates/core/tests/common/mod.rs
 crates/core/tests/it.rs
+deny.toml
 docs/adr/0001-build-on-gpui-kit.md
 docs/adr/0002-headless-core-and-test-layout.md
 docs/adr/README.md
 docs/architecture.md
 docs/lessons.md
 docs/upgrading.md
+lefthook.yml
 mise.toml
 rustfmt.toml
+tools/check-commit-msg.sh
 tools/rename.sh
 tools/screens.sh
 tools/screens/Dockerfile

@@ -51,6 +51,7 @@ jobs:
           bash -n tools/templates-check.sh
           bash -n tools/rename.sh
           bash -n tools/screens.sh
+          bash -n tools/check-commit-msg.sh
           bash -n mise-tasks/templates-check
       - name: Template typos
         run: mise exec -- typos
@@ -58,9 +59,12 @@ jobs:
         run: >-
           mise exec -- taplo fmt --check
           cargo-generate.toml _typos.toml clippy.toml .taplo.toml
-          .config/nextest.toml mise.toml
-      - name: Generated minimal static checks (file tree, fmt, taplo, typos)
-        run: mise run templates-check -- minimal --static
+          .config/nextest.toml mise.toml deny.toml .gitleaks.toml
+          .cargo/config.toml
+      - name: Generated presets static checks (file tree, fmt, taplo, typos, gates)
+        run: |
+          mise run templates-check -- minimal --static
+          mise run templates-check -- standard --static
 
   test-linux:
     name: test-linux

@@ -7,7 +7,12 @@ cargo-nextest = "0.9.154"
 typos = "1.53.0"
 taplo = "0.10.0"
 #{% if preset != "minimal" %}
-# Standard and full add their extra tools here as those modules land.
+# Standard and full quality gates; lefthook also installs the Git hooks.
+cargo-deny = "0.22.3"
+"aqua:bnjbvr/cargo-machete" = "0.10.1"
+gitleaks = "8.30.1"
+lefthook = "2.3.3"
+sccache = "0.21.0"
 #{% endif %}
 [tasks.app]
 description = "Run the desktop application window"
@@ -23,6 +28,12 @@ run = [
   "cargo fmt --all -- --check",
   "taplo fmt --check",
   "typos",
+  #{% if preset != "minimal" %}
+  "cargo machete",
+  "cargo deny check",
+  "gitleaks dir --config .gitleaks.toml --no-banner --redact .",
+  "lefthook validate",
+  #{% endif %}
   "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings",
   "cargo nextest run --workspace --locked",
   "cargo build --workspace --locked",

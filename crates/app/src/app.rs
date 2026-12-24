@@ -6,6 +6,11 @@
 //! appearance choice, [`crate::notes`] owns the document, and
 //! [`crate::error_page`] takes over when the notes file cannot be loaded.
 
+{% if preset != "minimal" %}
+use std::rc::Rc;
+
+use gpui_kit::KeystrokeEvent;
+{% endif %}
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _,
     button::Button,
@@ -26,6 +31,11 @@ use app_core::{
 };
 
 use crate::actions::{self, DeleteNote, NewNote, Quit, ToggleTheme};
+{% if preset != "minimal" %}
+use crate::actions::{ClosePalette, OpenKeybindings, OpenPalette};
+use crate::keybindings::{self, BindingRow, Keybindings, KeybindingsPage};
+use crate::palette::{Palette, PaletteEntry};
+{% endif %}
 use crate::error_page::ErrorPage;
 use crate::notes::NotesModel;
 use crate::settings::{Settings, ThemePreference};
@@ -40,8 +50,14 @@ pub fn run() {
         .with_assets(crate::assets::AppAssets)
         .run(|cx| {
             gpui_kit::init(cx);
-            actions::register(cx, WINDOW_TITLE);
             let paths = AppPaths::resolve(app_core::APP_ID);
+            {% if preset != "minimal" %}
+            let overrides = Keybindings::load(paths.prefs_file())
+                .map_or_else(|_| actions::KeyOverrides::new(), |prefs| prefs.overrides());
+            actions::register_with_overrides(cx, WINDOW_TITLE, &overrides);
+            {% else %}
+            actions::register(cx, WINDOW_TITLE);
+            {% endif %}
             gpui_kit::open_window(window_options(), cx, |window, cx| {
                 cx.new(|cx| AppView::new(window, cx, paths))
             })
@@ -93,6 +109,13 @@ pub struct AppView {
     focus_handle: gpui_kit::FocusHandle,
     _subscriptions: Vec<Subscription>,
     status: Option<String>,
+    {% if preset != "minimal" %}
+    keybindings: Keybindings,
+    keybindings_open: bool,
+    keybindings_status: Option<String>,
+    capturing: Option<String>,
+    palette: Palette,
+    {% endif %}
 }
 
 impl AppView {
@@ -113,6 +136,15 @@ impl AppView {
             cx.subscribe(&title_input, Self::on_input_edits),
             cx.subscribe(&body_input, Self::on_input_edits),
         ];
+        {% if preset != "minimal" %}
+        let mut subscriptions = subscriptions;
+        let weak = cx.weak_entity();
+        subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
+            if let Some(view) = weak.upgrade() {
+                view.update(cx, |this, cx| this.handle_keystroke(event, window, cx));
+            }
+        }));
+        {% endif %}
         let state = match NotesModel::open(paths.notes_file()) {
             Ok(model) => ViewState::Ready(model),
             Err(error) => ViewState::Error {
@@ -120,6 +152,16 @@ impl AppView {
             },
         };
         let focus_handle = cx.focus_handle();
+        {% if preset != "minimal" %}
+        let keybindings = Keybindings::load(paths.prefs_file())
+            .unwrap_or_else(|_| Keybindings::empty(paths.prefs_file()));
+        actions::apply_overrides(
+            cx,
+            &actions::KeyOverrides::new(),
+            &keybindings.overrides(),
+        );
+        let palette = Palette::new(window, cx);
+        {% endif %}
         let mut view = Self {
             paths,
             settings,
@@ -129,6 +171,13 @@ impl AppView {
             focus_handle,
             _subscriptions: subscriptions,
             status: None,
+            {% if preset != "minimal" %}
+            keybindings,
+            keybindings_open: false,
+            keybindings_status: None,
+            capturing: None,
+            palette,
+            {% endif %}
         };
         view.sync_inputs(window, cx);
         view.focus_handle.focus(window, cx);
@@ -280,6 +329,17 @@ impl AppView {
         self.toggle_theme(cx);
     }
 
+    {% if preset != "minimal" %}
+    fn on_open_keybindings_click(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_keybindings(window, cx);
+    }
+    {% endif %}
+
     fn on_retry_click(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.retry(window, cx);
     }
@@ -311,6 +371,216 @@ impl AppView {
         cx.quit();
     }
 
+    {% if preset != "minimal" %}
+    fn on_action_open_palette(
+        &mut self,
+        _: &OpenPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_palette(window, cx);
+    }
+
+    fn on_action_close_palette(
+        &mut self,
+        _: &ClosePalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_palette(window, cx);
+    }
+
+    fn on_action_open_keybindings(
+        &mut self,
+        _: &OpenKeybindings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_keybindings(window, cx);
+    }
+
+    fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette.open(window, cx);
+        cx.notify();
+    }
+
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_open() {
+            self.palette.close();
+            self.focus_handle.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn open_keybindings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keybindings_open = true;
+        self.keybindings_status = None;
+        self.capturing = None;
+        self.palette.close();
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    fn close_keybindings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keybindings_open = false;
+        self.capturing = None;
+        self.keybindings_status = None;
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    fn begin_capture(&mut self, action_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.capturing = Some(action_id.to_owned());
+        self.keybindings_status = None;
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    fn set_binding(&mut self, action_id: &str, binding: String, cx: &mut Context<Self>) {
+        let previous = self.keybindings.overrides();
+        self.keybindings.set(action_id, [binding]);
+        let saved = self.keybindings.save();
+        let next = self.keybindings.overrides();
+        actions::apply_overrides(cx, &previous, &next);
+        self.keybindings_status = saved
+            .err()
+            .map(|error| format!("Could not save keybindings: {error}"));
+        self.capturing = None;
+        cx.notify();
+    }
+
+    fn reset_binding(&mut self, action_id: &str, cx: &mut Context<Self>) {
+        let previous = self.keybindings.overrides();
+        self.keybindings.reset(action_id);
+        let saved = self.keybindings.save();
+        let next = self.keybindings.overrides();
+        actions::apply_overrides(cx, &previous, &next);
+        self.keybindings_status = saved
+            .err()
+            .map(|error| format!("Could not save keybindings: {error}"));
+        cx.notify();
+    }
+
+    fn handle_keystroke(
+        &mut self,
+        event: &KeystrokeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(action_id) = self.capturing.clone() {
+            cx.stop_propagation();
+            if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+                self.capturing = None;
+                self.keybindings_status = None;
+                cx.notify();
+                return;
+            }
+            if event.keystroke.is_modifier_key() {
+                return;
+            }
+            let os = cx.platform_info().os;
+            if let Some(binding) = keybindings::binding_from_keystroke(&event.keystroke, os) {
+                self.set_binding(&action_id, binding, cx);
+            } else {
+                self.keybindings_status = Some(
+                    "Add a modifier key (for example Ctrl or Cmd) or press a function key."
+                        .to_owned(),
+                );
+                cx.notify();
+            }
+            return;
+        }
+        if self.keybindings_open
+            && !self.palette.is_open()
+            && event.keystroke.key == "escape"
+            && !event.keystroke.modifiers.modified()
+        {
+            cx.stop_propagation();
+            self.close_keybindings(window, cx);
+        }
+    }
+
+    fn palette_entries() -> Vec<PaletteEntry> {
+        actions::ACTIONS
+            .iter()
+            .filter_map(|def| {
+                let action = actions::action_for(def.id)?;
+                Some(PaletteEntry::new(
+                    def.id, def.label, def.sentence, def.icon, action,
+                ))
+            })
+            .collect()
+    }
+
+    fn render_palette(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let entity = cx.entity();
+        let confirm = entity.clone();
+        self.palette.render(
+            Self::palette_entries(),
+            move |window, cx| {
+                confirm.update(cx, |this, cx| this.close_palette(window, cx));
+            },
+            move |window, cx| {
+                entity.update(cx, |this, cx| this.close_palette(window, cx));
+            },
+        )
+    }
+
+    fn render_keybindings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let background = theme.background;
+        let foreground = theme.foreground;
+        let rows = actions::ACTIONS
+            .iter()
+            .map(|def| BindingRow {
+                id: def.id.to_owned(),
+                label: def.label.to_owned(),
+                sentence: def.sentence.to_owned(),
+                keys: self.keybindings.effective_keys(def.id, def.keys),
+                overridden: self.keybindings.is_overridden(def.id),
+            })
+            .collect();
+        let entity = cx.entity();
+        let rebind = entity.clone();
+        let reset = entity.clone();
+        let back = entity;
+        let page = KeybindingsPage::new(
+            rows,
+            self.capturing.clone(),
+            self.keybindings_status.clone(),
+            Rc::new(move |id, _, window, cx| {
+                rebind.update(cx, |this, cx| this.begin_capture(id, window, cx));
+            }),
+            Rc::new(move |id, _, _window, cx| {
+                reset.update(cx, |this, cx| this.reset_binding(id, cx));
+            }),
+            Rc::new(move |_, window, cx| {
+                back.update(cx, |this, cx| this.close_keybindings(window, cx));
+            }),
+        );
+        div()
+            .id("keybindings-page")
+            .test_support()
+            .track_focus(&self.focus_handle)
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(background)
+            .text_color(foreground)
+            .on_action(cx.listener(Self::on_action_new_note))
+            .on_action(cx.listener(Self::on_action_delete_note))
+            .on_action(cx.listener(Self::on_action_toggle_theme))
+            .on_action(cx.listener(Self::on_action_quit))
+            .on_action(cx.listener(Self::on_action_open_palette))
+            .on_action(cx.listener(Self::on_action_close_palette))
+            .on_action(cx.listener(Self::on_action_open_keybindings))
+            .child(page)
+            .when_some(self.render_palette(cx), gpui_kit::ParentElement::child)
+            .into_any_element()
+    }
+    {% endif %}
+
     fn render_header(model: &NotesModel, cx: &mut Context<Self>) -> AnyElement {
         let border = cx.theme().border;
         let mut delete_button = Button::new("delete-note")
@@ -340,6 +610,14 @@ impl AppView {
                             .tooltip(actions::tooltip(actions::TOGGLE_THEME))
                             .on_click(cx.listener(Self::on_toggle_theme_click)),
                     )
+                    {% if preset != "minimal" %}
+                    .child(
+                        Button::new("open-keybindings")
+                            .label(actions::label(actions::OPEN_KEYBINDINGS))
+                            .tooltip(actions::tooltip(actions::OPEN_KEYBINDINGS))
+                            .on_click(cx.listener(Self::on_open_keybindings_click)),
+                    )
+                    {% endif %}
                     .child(
                         Button::new("new-note")
                             .label(actions::label(actions::NEW_NOTE))
@@ -466,6 +744,12 @@ impl AppView {
             .on_action(cx.listener(Self::on_action_delete_note))
             .on_action(cx.listener(Self::on_action_toggle_theme))
             .on_action(cx.listener(Self::on_action_quit))
+            {% if preset != "minimal" %}
+            .relative()
+            .on_action(cx.listener(Self::on_action_open_palette))
+            .on_action(cx.listener(Self::on_action_close_palette))
+            .on_action(cx.listener(Self::on_action_open_keybindings))
+            {% endif %}
             .child(header)
             .child(
                 div()
@@ -487,6 +771,9 @@ impl AppView {
                         .child(status),
                 )
             })
+            {% if preset != "minimal" %}
+            .when_some(self.render_palette(cx), gpui_kit::ParentElement::child)
+            {% endif %}
             .into_any_element()
     }
 }
@@ -497,7 +784,17 @@ impl Render for AppView {
             ViewState::Error { message } => ErrorPage::new(message.clone())
                 .on_retry(cx.listener(Self::on_retry_click))
                 .into_any_element(),
-            ViewState::Ready(model) => self.render_notes(model, cx),
+            ViewState::Ready(model) => {
+                {% if preset != "minimal" %}
+                if self.keybindings_open {
+                    self.render_keybindings(cx)
+                } else {
+                    self.render_notes(model, cx)
+                }
+                {% else %}
+                self.render_notes(model, cx)
+                {% endif %}
+            }
         }
     }
 }

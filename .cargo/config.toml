@@ -1,0 +1,5 @@
+# Local build cache for standard/full: sccache wraps rustc for every cargo
+# build in this project. `mise install` provides sccache; CI installs the same
+# tool through mise.toml.
+[build]
+rustc-wrapper = "sccache"

@@ -9,6 +9,9 @@
 extern crate gpui_kit as gpui;
 
 mod common;
+{% if preset != "minimal" %}
+mod standard;
+{% endif %}
 
 use app::{
     actions,

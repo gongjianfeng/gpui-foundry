@@ -32,6 +32,14 @@ default = "minimal"
 ignore = []
 
 # Standard-only files: dropped when preset == "minimal".
-# Add standard-only modules here as they land (later tickets).
 [conditional.'preset == "minimal"']
-ignore = []
+ignore = [
+  ".cargo/config.toml",
+  ".gitleaks.toml",
+  "crates/app/src/keybindings.rs",
+  "crates/app/src/palette.rs",
+  "crates/app/tests/standard.rs",
+  "deny.toml",
+  "lefthook.yml",
+  "tools/check-commit-msg.sh",
+]
