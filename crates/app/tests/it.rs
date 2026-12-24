@@ -13,9 +13,12 @@ mod common;
 mod standard;
 {% endif %}
 
+use std::{cell::RefCell, rc::Rc};
+
 use app::{
     actions,
     app::AppView,
+    env::Hooks,
     notes::NotesModel,
     settings::{Settings, ThemePreference},
 };
@@ -35,9 +38,19 @@ fn open_app(
     cx: &mut TestAppContext,
     paths: AppPaths,
 ) -> (WindowHandle<Root>, gpui_kit::Entity<AppView>) {
+    open_app_with_hooks(cx, paths, Hooks::resolve(|_| None, |_| {}))
+}
+
+/// Opens the app with explicit environment hooks; tests keep the hooks
+/// independent of the process environment.
+fn open_app_with_hooks(
+    cx: &mut TestAppContext,
+    paths: AppPaths,
+    hooks: Hooks,
+) -> (WindowHandle<Root>, gpui_kit::Entity<AppView>) {
     cx.update(gpui_kit::init);
     open_window(cx, Some(size(px(960.), px(640.))), |window, cx| {
-        cx.new(|cx| AppView::new(window, cx, paths))
+        cx.new(|cx| AppView::new_with_hooks(window, cx, paths, hooks))
     })
 }
 
@@ -317,4 +330,139 @@ fn theme_apply_installs_the_bundled_palette(cx: &mut TestAppContext) {
             app::theme::HexColor::parse("#ffffff").unwrap().hsla()
         );
     });
+}
+
+#[gpui_kit::test]
+fn app_theme_env_overrides_the_startup_theme_without_writing_settings(cx: &mut TestAppContext) {
+    let dir = TempDir::new("app-theme-env");
+    let paths = AppPaths::from_root(dir.path());
+    std::fs::write(paths.settings_file(), r#"{"theme":"light"}"#).unwrap();
+    let hooks = Hooks::resolve(
+        |key| (key == "APP_THEME").then(|| "dark".to_owned()),
+        |_| {},
+    );
+    let (handle, _view) = open_app_with_hooks(cx, paths.clone(), hooks);
+    cx.update_window(handle.into(), |_, _window, cx| {
+        assert!(Theme::global(cx).is_dark(), "APP_THEME=dark wins over settings");
+    })
+    .unwrap();
+    assert_eq!(
+        Settings::load(paths.settings_file()).unwrap().theme(),
+        ThemePreference::Light,
+        "the override does not rewrite settings.json"
+    );
+}
+
+#[gpui_kit::test]
+fn app_dry_run_logs_actions_and_leaves_files_untouched(cx: &mut TestAppContext) {
+    let dir = TempDir::new("dry-run");
+    let paths = AppPaths::from_root(dir.path());
+    let seeded = NotesDocument::with_notes(vec![Note::new(NoteId::new(1), "Seed", "kept", 1)]);
+    NotesStore::new(paths.notes_file()).save(&seeded).unwrap();
+    std::fs::write(paths.settings_file(), r#"{"theme":"light"}"#).unwrap();
+    let notes_before = std::fs::read(paths.notes_file()).unwrap();
+    let settings_before = std::fs::read(paths.settings_file()).unwrap();
+
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let sink_log = Rc::clone(&log);
+    let hooks = Hooks::resolve(
+        |key| (key == "APP_DRY_RUN").then(|| "1".to_owned()),
+        move |line| sink_log.borrow_mut().push(line.to_owned()),
+    );
+    let (handle, _view) = open_app_with_hooks(cx, paths.clone(), hooks);
+    let window_handle = handle.into();
+
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("new-note", cx);
+    })
+    .unwrap();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("note-2").visible(), "the window reflects the in-memory note");
+        window.click("note-title", cx);
+        window.input("Dry run title", cx);
+    })
+    .unwrap();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("note-title").value(), Some("Dry run title"));
+        window.click("toggle-theme", cx);
+    })
+    .unwrap();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("notes-app").visible());
+    })
+    .unwrap();
+
+    assert_eq!(
+        std::fs::read(paths.notes_file()).unwrap(),
+        notes_before,
+        "dry run must not rewrite notes.json"
+    );
+    assert_eq!(
+        std::fs::read(paths.settings_file()).unwrap(),
+        settings_before,
+        "dry run must not rewrite settings.json"
+    );
+    let lines = log.borrow();
+    for expected in [
+        "[dry-run] enabled (no files will be written)",
+        "[dry-run] NewNote",
+        "[dry-run] EditNote",
+        "[dry-run] ToggleTheme",
+    ] {
+        assert!(
+            lines.iter().any(|line| line == expected),
+            "missing {expected:?} in {lines:?}"
+        );
+    }
+}
+
+#[test]
+fn renovate_config_updates_gpui_kit_weekly_with_release_notes_and_checklist() {
+    let config: serde_json::Value =
+        serde_json::from_str(include_str!("../../../.github/renovate.json")).unwrap();
+    assert_eq!(config["schedule"], serde_json::json!(["* * * * 1"]));
+    assert_eq!(config["timezone"], "UTC");
+    let extends = config["extends"].as_array().unwrap();
+    assert!(extends.iter().any(|value| value == "config:recommended"));
+    let rules = config["packageRules"].as_array().unwrap();
+    let rule = rules
+        .iter()
+        .find(|rule| rule["matchPackageNames"] == serde_json::json!(["gpui-kit"]))
+        .expect("a package rule for gpui-kit");
+    assert!(
+        rule["matchManagers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|manager| manager == "cargo")
+    );
+    assert_eq!(rule["rangeStrategy"], "replace");
+    assert_eq!(rule["fetchChangeLogs"], "pr");
+    assert_eq!(rule["automerge"], false);
+    let template = rule["prBodyTemplate"].as_str().unwrap();
+    let changelogs_placeholder = concat!("{", "{changelogs}", "}");
+    assert!(
+        template.contains(changelogs_placeholder),
+        "the PR body must include the release notes excerpt: {template}"
+    );
+    let notes = rule["prBodyNotes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect::<Vec<_>>()
+        .join("\n");
+    for needle in [
+        "mise run check",
+        "mise run screens",
+        "crates/app/tests/screens/linux/",
+        "docs/lessons.md",
+        "docs/upgrading.md",
+    ] {
+        assert!(notes.contains(needle), "checklist mentions {needle:?}: {notes}");
+    }
 }

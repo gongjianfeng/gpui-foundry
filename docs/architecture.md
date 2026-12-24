@@ -7,8 +7,9 @@ crates/core (app_core, no GPUI)            crates/app (lib `app` + thin main)
   domain     Note / NoteId / NotesDocument   actions    global action registry
   edit       Edit + inverse edits            app        root view, window, glue
   fsio       atomic writes + faults          assets     theme.json, icon.svg
-  paths      per-user data dir               error_page fallback view
-  notes      NotesStore (JSON + rollback)    notes      NotesModel (selection + mutations)
+  paths      per-user data dir               env        APP_THEME / APP_DRY_RUN hooks
+  notes      NotesStore (JSON + rollback)    error_page fallback view
+                                             notes      NotesModel (selection + mutations)
                                              settings   persisted JSON, unknown keys kept
                                              theme      light/dark palettes, AA contrast
 {% if preset != "minimal" %}
@@ -160,6 +161,36 @@ without a listener (start-up `app://` arguments are still applied). Registering
 command line.
 {% endif %}
 
+## Agent hooks, previews and perf
+
+`app::env::Hooks` reads two environment variables once at start-up and keeps
+them independent of the other app modules (ADR 0003):
+
+- `APP_THEME` (`light`, `dark`, `system`) overrides the theme preference used
+  for the first frame; `settings.json` is not rewritten. Unknown values fall
+  back to the stored preference.
+- `APP_DRY_RUN` (`1`, `true`, `yes`, `on`) runs without writing files. The view
+  is built with `NotesStore::with_dry_run`, `Settings::with_dry_run` and
+  (standard/full) `Keybindings::with_dry_run`; mutating actions still update the
+  window in memory and log `[dry-run] <Action>` to stderr. Stdout stays reserved
+  for `gpui_kit::driver` replies.
+
+`APP_DATA_DIR` (core `paths`) and `APP_INSTANCE_SOCKET` (standard/full)
+override the data directory and single-instance socket.
+
+The app crate has an opt-in `driver` cargo feature
+(`driver = ["gpui-kit/driver"]`), off by default and only started in debug
+builds when `GPUI_KIT_DRIVER` is set. `tools/shot.sh` (`mise run shot`) builds
+with that feature, launches the real app with a seeded temporary data directory
+and a fixed window size, feeds `windows`, `frame 8`, `screenshot` and `quit`
+over stdin, and writes `target/shots/<name>.png` (`main`; standard/full also
+`palette` and `settings`). `tools/perf.sh` (`mise run perf`) reuses the same
+harness to write median/min/max for `startup_ms`, `key_ms`, `click_ms` and
+`screenshot_ms` to `target/perf/baseline.txt`. Both scripts share
+`tools/driver-common.sh`, print a skip reason and exit 0 when `CI` is set or no
+desktop session is available, and never run in CI. Previews use the host
+renderer and are not baselines; `mise run screens` remains the approval path.
+
 ## Testing layout
 
 - `crates/core/tests/it.rs`: lifecycle, undo/redo with inverse edits, `fsio`
@@ -225,6 +256,14 @@ command line.
   and pre-push (`cargo nextest run --profile prepush`, whose `default-filter`
   skips the `screens` binary). CI's lint job runs the same standard gates.
 {% endif %}
+- Environment hooks and upgrades: `crates/app/tests/it.rs` covers `APP_THEME`
+  (start-up theme override without rewriting `settings.json`) and `APP_DRY_RUN`
+  (in-memory mutations, files left byte-identical, `[dry-run]` action log);
+  `tests/standard.rs` covers dry-run for language, update-check and keybinding
+  actions. Unit tests in `env`, `settings`, `keybindings` and core `notes`
+  cover resolution and write skipping. A test parses `.github/renovate.json`
+  and asserts the weekly gpui-kit schedule, exact-pin strategy, release-notes
+  template and checklist.
 
 ## Screenshots
 

@@ -24,12 +24,15 @@ ignore = [
 # rendering; pruning stays in the `ignore` lists below.
 # The release workflows are also excluded: they contain GitHub `${{ ... }}`
 # expressions (not Liquid) and are copied verbatim. `release.yml` is generated
-# by cargo-dist (`dist generate`) and must stay byte-identical.
+# by cargo-dist (`dist generate`) and must stay byte-identical. The Renovate
+# config is excluded because its `{{{...}}}` PR body placeholders are not
+# Liquid tags.
 exclude = [
   "crates/app/tests/screens/linux/*.png",
   ".github/workflows/release.yml",
   ".github/workflows/release-please.yml",
   ".github/workflows/macos-app.yml",
+  ".github/renovate.json",
 ]
 
 [placeholders.preset]

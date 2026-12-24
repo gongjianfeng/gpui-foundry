@@ -48,12 +48,19 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Shell script syntax
         run: |
+          bash -n tools/driver-common.sh
+          bash -n tools/shot.sh
+          bash -n tools/perf.sh
           bash -n tools/templates-check.sh
           bash -n tools/rename.sh
           bash -n tools/screens.sh
           bash -n tools/check-commit-msg.sh
           bash -n tools/bundle/macos-release.sh
           bash -n mise-tasks/templates-check
+      - name: Workflow YAML and renovate JSON
+        run: |
+          python3 -c 'import json; json.load(open(".github/renovate.json"))'
+          ruby -ryaml -e 'ARGV.each { |f| YAML.load_file(f) }' .github/workflows/*.yml
       - name: Template typos
         run: mise exec -- typos
       - name: Template TOML format

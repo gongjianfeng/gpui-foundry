@@ -83,6 +83,7 @@ pub struct Keybindings {
     path: PathBuf,
     values: Map<String, Value>,
     faults: Faults,
+    dry_run: bool,
 }
 
 impl Keybindings {
@@ -93,6 +94,7 @@ impl Keybindings {
             path: path.into(),
             values: Map::new(),
             faults: Faults::none(),
+            dry_run: false,
         }
     }
 
@@ -112,6 +114,7 @@ impl Keybindings {
                     path,
                     values,
                     faults: Faults::none(),
+                    dry_run: false,
                 }),
                 _ => Err(KeybindingsError::NotAnObject),
             },
@@ -122,6 +125,13 @@ impl Keybindings {
     #[must_use]
     pub fn with_faults(mut self, faults: Faults) -> Self {
         self.faults = faults;
+        self
+    }
+
+    /// Skips writing `prefs.json` when saving; used by `APP_DRY_RUN`.
+    #[must_use]
+    pub fn with_dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = dry_run;
         self
     }
 
@@ -203,11 +213,16 @@ impl Keybindings {
 
     /// Saves the preferences atomically, preserving unknown keys.
     ///
+    /// A dry-run instance (see [`Self::with_dry_run`]) writes nothing.
+    ///
     /// # Errors
     ///
     /// Returns [`KeybindingsError`] when serialization or the atomic write
     /// fails.
     pub fn save(&self) -> Result<(), KeybindingsError> {
+        if self.dry_run {
+            return Ok(());
+        }
         let mut bytes = serde_json::to_vec_pretty(&Value::Object(self.values.clone()))?;
         bytes.push(b'\n');
         fsio::write_atomic_with(&self.path, &bytes, &self.faults)?;
@@ -669,5 +684,28 @@ mod tests {
         assert_eq!(binding_from_keystroke(&bare, mac), None);
         let modifier = Keystroke::parse_with_os("shift", mac).unwrap();
         assert_eq!(binding_from_keystroke(&modifier, mac), None);
+    }
+
+    #[test]
+    fn dry_run_save_skips_prefs_and_keeps_existing_bytes() {
+        let dir = TempDir::new("keybindings-dry-run");
+        let missing = dir.path().join("missing.json");
+        let mut fresh = Keybindings::empty(&missing).with_dry_run(true);
+        fresh.set("new-note", ["secondary-alt-n".to_owned()]);
+        fresh.save().unwrap();
+        assert!(!missing.exists(), "dry run must not create prefs.json");
+        assert_eq!(
+            fresh.override_for("new-note"),
+            Some(vec!["secondary-alt-n".to_owned()])
+        );
+
+        let path = dir.path().join("prefs.json");
+        std::fs::write(&path, r#"{"keybindings":{},"future":true}"#).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let mut existing = Keybindings::load(&path).unwrap().with_dry_run(true);
+        existing.set("new-note", ["secondary-alt-n".to_owned()]);
+        existing.save().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(existing.is_overridden("new-note"));
     }
 }

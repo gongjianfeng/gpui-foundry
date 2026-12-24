@@ -20,6 +20,11 @@ path = "src/lib.rs"
 name = "{{project-name}}"
 path = "src/main.rs"
 
+[features]
+# Opt-in `gpui_kit::driver` for `mise run shot` / `mise run perf`. Off by
+# default; the driver only starts in debug builds with `GPUI_KIT_DRIVER` set.
+driver = ["gpui-kit/driver"]
+
 [dependencies]
 app_core = { workspace = true }
 gpui-kit = { workspace = true }

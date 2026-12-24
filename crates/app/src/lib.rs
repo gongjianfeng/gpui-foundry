@@ -9,6 +9,7 @@
 //! - [`app`]: the root view, window setup and action handlers.
 //! - [`assets`]: embedded `theme.json` and `icon.svg`, layered over gpui-kit's
 //!   bundled icons.
+//! - [`env`]: `APP_THEME` and `APP_DRY_RUN` environment hooks.
 //! - [`error_page`]: the fallback view shown when the notes file cannot load.
 {% if preset != "minimal" %}
 //! - [`about`]: About page metadata and opt-in, offline-by-default update
@@ -30,6 +31,7 @@
 pub mod actions;
 pub mod app;
 pub mod assets;
+pub mod env;
 pub mod error_page;
 {% if preset != "minimal" %}
 pub mod about;

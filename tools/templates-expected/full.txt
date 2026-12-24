@@ -5,6 +5,7 @@
 # One relative path per line; keep sorted (`LC_ALL=C sort`).
 .cargo/config.toml
 .config/nextest.toml
+.github/renovate.json
 .github/workflows/ci.yml
 .github/workflows/macos-app.yml
 .github/workflows/release-please.yml
@@ -33,6 +34,7 @@ crates/app/src/actions.rs
 crates/app/src/app.rs
 crates/app/src/assets.rs
 crates/app/src/deep_link.rs
+crates/app/src/env.rs
 crates/app/src/error_page.rs
 crates/app/src/history.rs
 crates/app/src/i18n.rs
@@ -71,8 +73,10 @@ deny.toml
 dist-workspace.toml
 docs/adr/0001-build-on-gpui-kit.md
 docs/adr/0002-headless-core-and-test-layout.md
+docs/adr/0003-agent-loop.md
 docs/adr/README.md
 docs/architecture.md
+docs/features.md
 docs/lessons.md
 docs/upgrading.md
 lefthook.yml
@@ -81,7 +85,10 @@ release-please-config.json
 rustfmt.toml
 tools/bundle/macos-release.sh
 tools/check-commit-msg.sh
+tools/driver-common.sh
+tools/perf.sh
 tools/rename.sh
 tools/screens.sh
 tools/screens/Dockerfile
+tools/shot.sh
 version.txt

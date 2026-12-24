@@ -19,7 +19,13 @@ it lists the house rules, module conventions and common commands.
      `crates/app/tests/standard.rs`,
    - the Unix socket protocol in `crates/core/tests/single_instance.rs`{% endif %}.
 4. Run `mise run quick` while iterating and `mise run check` before pushing.
-   CI (`.github/workflows/ci.yml`) runs the same checks on push to `main`, on
+   For a quick look at the real window, run `mise run shot` (deterministic
+   previews in `target/shots/`, rendered with a seeded temporary data
+   directory); measure startup and action latency with `mise run perf`
+   (`target/perf/baseline.txt`). Both skip in CI and never replace `mise run
+   screens` approval. Use `APP_DRY_RUN=1` to exercise mutating actions without
+   writing files, or `APP_THEME=dark` to preview the dark palette. CI
+   (`.github/workflows/ci.yml`) runs the same checks on push to `main`, on
    pull requests and on manual dispatch; its `screens-linux` job runs
    `./tools/screens.sh`, the same script as `mise run screens`.
 5. Use [Conventional Commits](https://www.conventionalcommits.org/) messages
@@ -58,6 +64,19 @@ it lists the house rules, module conventions and common commands.
   for looking only and never replace approval. Local runs without `CI` never
   compare or rewrite baselines.
 
+## Dependency updates
+
+- `gpui-kit` is pinned exactly (`=1.1.0`) and upgraded weekly through Renovate
+  (`.github/renovate.json`). Renovate opens a PR on Monday (UTC) with the
+  release notes excerpt and an upgrade checklist; PRs are never merged
+  automatically. Read the notes, run `mise run check` and `mise run screens`,
+  review every changed PNG under `crates/app/tests/screens/linux/`, update
+  `docs/lessons.md` and `docs/upgrading.md`, and keep the updated `Cargo.lock`
+  in the same commit. See [docs/upgrading.md](docs/upgrading.md) for the full
+  routine.
+- Other crate updates go through `cargo update -p <crate>` and the same gates.
+  Do not add git fork patches; document any unavoidable workaround in an ADR.
+
 {% if preset == "full" %}
 ## Releasing
 
@@ -70,8 +89,10 @@ to create the draft release and tag, which dispatches `release.yml`
 
 ## Repository hygiene
 
-- Do not commit `target/` (including `target/screens/` renders), local data
-  directories (`notes.json`, `settings.json`, `prefs.json`) or `mise.local.toml`. Approved baselines, when your preset has
+- Do not commit `target/` (including `target/screens/` renders,
+  `target/shots/` previews and `target/perf/` reports), local data
+  directories (`notes.json`, `settings.json`, `prefs.json`) or
+  `mise.local.toml`. Approved baselines, when your preset has
   them, live under `crates/app/tests/screens/linux/` and are committed as
   plain PNG files (no Git LFS).
 - Secrets never belong in the repository; `SECURITY.md` explains reporting.
