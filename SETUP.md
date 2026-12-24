@@ -114,6 +114,13 @@ keys){% endif %}. Override the directory with `APP_DATA_DIR`:
 ```sh
 APP_DATA_DIR=/tmp/notes-demo mise run app
 ```
+{% if preset != "minimal" %}
+Standard/full also keep a single-instance Unix socket at
+`$XDG_RUNTIME_DIR/{{project-name}}.sock` when `XDG_RUNTIME_DIR` is set, or at
+`<data_dir>/instance.sock` otherwise; `APP_INSTANCE_SOCKET` overrides the full
+path. The socket is Unix-only (Windows is experimental and does not implement
+hand-off). See [README.md](README.md) for the `app://` URL routes.
+{% endif %}
 
 ## 7. Generating a project (if you are not already in one)
 
@@ -127,8 +134,10 @@ files that are not shipped are pruned at generation time. After generating,
 you can rename the project at any time with `./tools/rename.sh <new-name>`.
 `standard`/`full` add the command palette, the keybindings settings page,
 undo/redo, i18n (English / Simplified Chinese), the About page with opt-in
-update checks (off by default) and the standard toolchain described above;
-`minimal` omits those files, tools and tasks.
+update checks (off by default){% if preset != "minimal" %}, single-instance
+hand-off and the `app://` URL scheme (`app://note/<id>`,
+`app://new?title=..&body=..`){% endif %}, plus the standard toolchain
+described above; `minimal` omits those files, tools and tasks.
 
 ## Troubleshooting
 

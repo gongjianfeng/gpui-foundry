@@ -12,11 +12,13 @@ crates/core (app_core, no GPUI)            crates/app (lib `app` + thin main)
                                              settings   persisted JSON, unknown keys kept
                                              theme      light/dark palettes, AA contrast
 {% if preset != "minimal" %}
-                                             palette    command palette over the registry
+  single_instance Unix socket hand-off       palette    command palette over the registry
                                              keybindings shortcut overrides in prefs.json
                                              history    undo/redo stacks of core Edit inverses
                                              i18n       English / Simplified Chinese text
                                              about      About metadata + opt-in update checks
+                                             deep_link  app:// URL parsing
+                                             instance   single-instance glue + inbox
 {% endif %}
 ```
 
@@ -116,12 +118,53 @@ overrides it for tests and portable runs. `notes.json` and `settings.json`
 live there{% if preset != "minimal" %}, along with `prefs.json` (keybinding
 overrides){% endif %}. `settings.json` holds the theme preference, the
 interface language and the update-check preference, and preserves any keys it
-does not recognise.
+does not recognise.{% if preset != "minimal" %}
+
+## Single instance and `app://` URLs
+
+Standard/full runs as a single instance per user, keyed by the socket path from
+`AppPaths::instance_socket(APP_ID)`: `APP_INSTANCE_SOCKET` when set, otherwise
+`$XDG_RUNTIME_DIR/<id>.sock` when that directory exists, falling back to
+`<data_dir>/instance.sock`. `app::run` asks `app_core::single_instance` at
+start-up:
+
+1. The first launch binds the Unix-domain socket and becomes the primary. It
+   starts `InstanceServer::start` on a background thread; the thread polls the
+   non-blocking listener and pushes each forwarded argument list into the
+   `app::instance::Inbox`. Dropping the `ServerHandle` (held by the delivery
+   task) stops the thread and removes the socket file.
+2. A later launch fails to bind, connects to the primary, sends one
+   newline-terminated JSON request (`{"args":[...]}`), waits for the
+   `{"ok":true}` acknowledgement and exits with code 0 before opening a window.
+   A stale socket left by a crashed primary (refused connect) is removed and
+   the bind is retried; concurrent launches elect exactly one primary and
+   forward the rest.
+3. The primary parses `app://` URLs in its own arguments and in forwarded
+   argument lists with `app::deep_link`. `app::app::spawn_link_delivery` runs a
+   foreground task that awaits the inbox and applies links to the open window,
+   activating it and redrawing. Supported routes are `app://note/<id>` (select
+   the note; a missing id shows a status message) and
+   `app://new?title=<text>&body=<text>` (create and select a note, recorded in
+   the undo history; `+` and `%XX` are decoded, missing values default empty).
+   Other `app://` URLs show an "Unsupported link" status message; arguments
+   that are not `app://` URLs are ignored.
+
+The socket and URL handling are Unix-only. Windows is experimental and does not
+implement hand-off: `SingleInstance::acquire` reports
+`InstanceError::UnsupportedPlatform`, and the app starts normally as a primary
+without a listener (start-up `app://` arguments are still applied). Registering
+`app://` with the operating system is out of scope; the app only reads its
+command line.
+{% endif %}
 
 ## Testing layout
 
 - `crates/core/tests/it.rs`: lifecycle, undo/redo with inverse edits, `fsio`
-  fault injection (`FullDisk`, `Io` on sync, `Slow`), path resolution.
+  fault injection (`FullDisk`, `Io` on sync, `Slow`), path resolution.{% if preset != "minimal" %}
+  `tests/single_instance.rs` covers the socket protocol: second-launch
+  forwarding and acknowledgement, stale-socket reclamation, concurrent
+  launches, malformed requests and bind errors (each test uses a short
+  `/tmp` path so it fits `SUN_LEN`).{% endif %}
 - `crates/app/tests/it.rs`: GPUI `TestPlatform` tests — registry labels,
   create/edit/delete with persistence, reload, corrupt-file error page and
   retry, theme toggle + settings, action dispatch, bindings, and a
@@ -151,13 +194,17 @@ does not recognise.
   edits), language switching (default English, localized notes/kb/palette/About
   UI, persisted across restart, unknown keys kept), the About page and update
   checks (metadata, default off where the fetcher is never called, opt-in
-  persistence with an injected fake fetcher) and the WCAG AA contrast ratios
-  of both palettes.
+  persistence with an injected fake fetcher), `app://` link handling (select,
+  create, missing note and unknown-route status, ignored non-URL args),
+  start-up and forwarded links reaching a running window through the socket,
+  the inbox wake-up, `claim` primary/forward/degraded paths and the WCAG AA
+  contrast ratios of both palettes.
 - Module unit tests cover `history` (undo/redo round trips, redo clearing,
   failed applies), `i18n` (language parsing, every key and action translated in
-  both languages, template substitution) and `about` (default-off state,
+  both languages, template substitution), `about` (default-off state,
   disabled checks never fetch, available/current/failed results, version
-  comparison and crate metadata).
+  comparison and crate metadata), `deep_link` (routes, percent-decoding,
+  unknown URLs) and `instance` (inbox ordering across senders).
 - Standard/full gates: `mise run check` adds `cargo machete`,
   `cargo deny check` (`deny.toml`), `gitleaks dir` (`.gitleaks.toml`) and
   `lefthook validate`; `.cargo/config.toml` enables `sccache`. `lefthook.yml`

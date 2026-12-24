@@ -144,11 +144,15 @@ pub enum Text {
     CouldNotUndo,
     /// Redo error; `{value}` is the underlying error.
     CouldNotRedo,
+    /// Deep link to a missing note; `{value}` is the note id.
+    DeepLinkUnknownNote,
+    /// Deep link that does not match a supported route; `{value}` is the URL.
+    DeepLinkUnsupported,
 }
 
 impl Text {
     /// Every text key, for completeness tests.
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 44] = [
         Self::Notes,
         Self::TitlePlaceholder,
         Self::BodyPlaceholder,
@@ -191,6 +195,8 @@ impl Text {
         Self::CouldNotSaveKeybindings,
         Self::CouldNotUndo,
         Self::CouldNotRedo,
+        Self::DeepLinkUnknownNote,
+        Self::DeepLinkUnsupported,
     ];
 
     const fn pair(self) -> (&'static str, &'static str) {
@@ -245,6 +251,8 @@ impl Text {
             ),
             Self::CouldNotUndo => ("Could not undo: {value}", "无法撤销：{value}"),
             Self::CouldNotRedo => ("Could not redo: {value}", "无法重做：{value}"),
+            Self::DeepLinkUnknownNote => ("Note {value} not found", "找不到笔记 {value}"),
+            Self::DeepLinkUnsupported => ("Unsupported link: {value}", "不支持的链接：{value}"),
         }
     }
 }

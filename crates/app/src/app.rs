@@ -41,8 +41,10 @@ use crate::actions::{
     CheckUpdates, ClosePalette, OpenAbout, OpenKeybindings, OpenPalette, Redo, ToggleLanguage,
     Undo,
 };
+use crate::deep_link::DeepLink;
 use crate::history::History;
 use crate::i18n::{self, Language, Text};
+use crate::instance::Inbox;
 use crate::keybindings::{self, BindingRow, Keybindings, KeybindingsLabels, KeybindingsPage};
 use crate::palette::{Palette, PaletteEntry, PaletteLabels};
 {% endif %}
@@ -54,13 +56,32 @@ use crate::theme;
 /// Application window title and Linux/Windows app id.
 pub const WINDOW_TITLE: &str = app_core::APP_ID;
 
-/// Launches the single application window.
+/// Launches the single application window.{% if preset != "minimal" %}
+///
+/// In standard/full, a launch first asks [`crate::instance`] for the
+/// single-instance socket: when another instance already owns it, the
+/// arguments are forwarded there and this process exits without opening a
+/// window. The primary instance starts the window and applies its own
+/// `app://` arguments plus every URL forwarded by later launches.{% endif %}
 pub fn run() {
+    let paths = AppPaths::resolve(app_core::APP_ID);
+{% if preset != "minimal" %}
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let inbox = Inbox::new();
+    let server = match crate::instance::claim(&paths, &args, &inbox) {
+        crate::instance::Startup::Forwarded => std::process::exit(0),
+        crate::instance::Startup::Primary { server, warning } => {
+            if let Some(warning) = warning {
+                eprintln!("{warning}");
+            }
+            server
+        }
+    };
+{% endif %}
     gpui_kit::application()
         .with_assets(crate::assets::AppAssets)
-        .run(|cx| {
+        .run(move |cx| {
             gpui_kit::init(cx);
-            let paths = AppPaths::resolve(app_core::APP_ID);
             {% if preset != "minimal" %}
             let overrides = Keybindings::load(paths.prefs_file())
                 .map_or_else(|_| actions::KeyOverrides::new(), |prefs| prefs.overrides());
@@ -68,12 +89,77 @@ pub fn run() {
             {% else %}
             actions::register(cx, WINDOW_TITLE);
             {% endif %}
-            gpui_kit::open_window(window_options(), cx, |window, cx| {
+            gpui_kit::open_window(window_options(), cx, move |window, cx| {
+                {% if preset != "minimal" %}
+                let view = cx.new(|cx| AppView::new(window, cx, paths));
+                spawn_link_delivery(
+                    cx,
+                    window.window_handle(),
+                    view.clone(),
+                    inbox,
+                    args,
+                    server,
+                );
+                view
+                {% else %}
                 cx.new(|cx| AppView::new(window, cx, paths))
+                {% endif %}
             })
             .detach_and_log_err(cx);
         });
 }
+
+{% if preset != "minimal" %}
+/// Delivers `app://` URLs from start-up arguments and forwarded launches to
+/// the running window.
+///
+/// Runs on the foreground executor until the window closes. `server` keeps
+/// the single-instance listener alive for as long as the task runs.
+pub fn spawn_link_delivery(
+    cx: &mut gpui_kit::App,
+    window_handle: gpui_kit::AnyWindowHandle,
+    view: Entity<AppView>,
+    inbox: Inbox,
+    initial_args: Vec<String>,
+    server: Option<app_core::single_instance::ServerHandle>,
+) {
+    cx.spawn(async move |cx| -> gpui_kit::Result<()> {
+        let _server = server;
+        let initial = crate::deep_link::from_args(&initial_args);
+        if !initial.is_empty() {
+            let initial_view = view.clone();
+            if window_handle
+                .update(cx, move |_, window, cx| {
+                    initial_view.update(cx, |view, cx| {
+                        view.apply_deep_links(initial, window, cx);
+                    });
+                })
+                .is_err()
+            {
+                return Ok(());
+            }
+        }
+        loop {
+            let args = inbox.recv().await;
+            let links = crate::deep_link::from_args(&args);
+            if links.is_empty() {
+                continue;
+            }
+            let current_view = view.clone();
+            let applied = window_handle.update(cx, move |_, window, cx| {
+                current_view.update(cx, |view, cx| {
+                    view.apply_deep_links(links, window, cx);
+                });
+            });
+            if applied.is_err() {
+                break;
+            }
+        }
+        Ok(())
+    })
+    .detach_and_log_err(cx);
+}
+{% endif %}
 
 /// Builds the options for the single application window.
 ///
@@ -1259,6 +1345,7 @@ impl AppView {
                     div()
                         .id("status-message")
                         .test_support()
+                        .test_text(status.clone())
                         .px_4()
                         .py_2()
                         .text_sm()
@@ -1283,6 +1370,79 @@ impl AppView {
     pub fn with_update_fetcher(mut self, fetcher: Rc<dyn UpdateFetcher>) -> Self {
         self.update_fetcher = fetcher;
         self
+    }
+
+    /// Applies `app://` links from start-up arguments or a forwarded launch.
+    ///
+    /// - `app://note/<id>` selects an existing note; a missing id sets a
+    ///   status message and leaves the selection alone.
+    /// - `app://new?title=..&body=..` creates and selects a note and records
+    ///   the inverse in the undo history.
+    /// - Unknown `app://` URLs set a status message.
+    ///
+    /// Handled links bring the window to the front and request a redraw.
+    pub fn apply_deep_links(
+        &mut self,
+        links: impl IntoIterator<Item = DeepLink>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut changed = false;
+        for link in links {
+            match link {
+                DeepLink::SelectNote(id) => match &mut self.state {
+                    ViewState::Ready(model) => {
+                        if model.select(id) {
+                            self.status = None;
+                            self.sync_inputs(window, cx);
+                        } else {
+                            self.status = Some(i18n::with(
+                                self.language,
+                                Text::DeepLinkUnknownNote,
+                                &id.to_string(),
+                            ));
+                        }
+                        changed = true;
+                    }
+                    ViewState::Error { .. } => {}
+                },
+                DeepLink::NewNote { title, body } => {
+                    let result = match &mut self.state {
+                        ViewState::Ready(model) => Some(model.create(title, body, now_unix())),
+                        ViewState::Error { .. } => None,
+                    };
+                    if let Some(result) = result {
+                        match result {
+                            Ok((_note, inverse)) => {
+                                self.history.record(inverse);
+                                self.status = None;
+                                self.sync_inputs(window, cx);
+                            }
+                            Err(error) => {
+                                self.status = Some(i18n::with(
+                                    self.language,
+                                    Text::CouldNotCreateNote,
+                                    &error.to_string(),
+                                ));
+                            }
+                        }
+                        changed = true;
+                    }
+                }
+                DeepLink::Unknown(url) => {
+                    self.status = Some(i18n::with(
+                        self.language,
+                        Text::DeepLinkUnsupported,
+                        &url,
+                    ));
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            window.activate_window();
+            cx.notify();
+        }
     }
 }
 {% endif %}

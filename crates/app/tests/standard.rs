@@ -8,8 +8,10 @@ use std::{cell::Cell, rc::Rc};
 use app::{
     about::{AboutInfo, UpdateFetcher},
     actions,
-    app::AppView,
+    app::{AppView, spawn_link_delivery},
+    deep_link::{DeepLink, from_args},
     i18n::{self, Language},
+    instance::{Inbox, Startup, claim_with_socket},
     notes::NotesModel,
     theme::ThemeFile,
 };
@@ -27,7 +29,7 @@ use gpui_kit::{
 use serde_json::{Value, json};
 
 use super::open_app;
-use crate::common::{TempDir, open_window};
+use crate::common::{ShortDir, TempDir, open_window};
 
 struct FakeFetcher {
     calls: Rc<Cell<usize>>,
@@ -54,6 +56,12 @@ fn open_app_with_fetcher(
 
 fn stored_document(paths: &AppPaths) -> NotesDocument {
     NotesStore::new(paths.notes_file()).load().unwrap()
+}
+
+fn write_notes(paths: &AppPaths, notes: Vec<Note>) {
+    NotesStore::new(paths.notes_file())
+        .save(&NotesDocument::with_notes(notes))
+        .unwrap();
 }
 
 fn note_count(paths: &AppPaths) -> usize {
@@ -775,4 +783,252 @@ fn localized_menus_use_i18n_titles_and_labels() {
     );
     assert_eq!(menus[3].name, "帮助");
     assert_eq!(labels(3), vec!["关于", "检查更新"]);
+}
+
+#[gpui_kit::test]
+fn app_url_links_select_create_and_report_errors_in_the_running_window(
+    cx: &mut TestAppContext,
+) {
+    let dir = TempDir::new("deep-link");
+    let paths = AppPaths::from_root(dir.path());
+    write_notes(
+        &paths,
+        vec![
+            Note::new(NoteId::new(1), "First", "one", 1),
+            Note::new(NoteId::new(2), "Second", "two", 2),
+        ],
+    );
+    let (handle, view) = open_app(cx, paths.clone());
+    let window_handle: gpui_kit::AnyWindowHandle = handle.into();
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("note-title").value(), Some("First"));
+
+        // Non-app arguments are ignored; `app://note/<id>` selects the note.
+        let links = from_args(&["--ignored".to_owned(), "app://note/2".to_owned()]);
+        assert_eq!(links, vec![DeepLink::SelectNote(NoteId::new(2))]);
+        view.update(cx, |view, cx| view.apply_deep_links(links, window, cx));
+        window.render_frame(cx);
+        assert_eq!(window.find("note-title").value(), Some("Second"));
+        assert_eq!(window.find("note-body").value(), Some("two"));
+
+        // `app://new?title=..&body=..` creates and selects a note.
+        let links = from_args(&["app://new?title=From+Link&body=Hello%20World".to_owned()]);
+        view.update(cx, |view, cx| view.apply_deep_links(links, window, cx));
+        window.render_frame(cx);
+        assert!(window.find("note-3").visible());
+        assert_eq!(window.find("note-title").value(), Some("From Link"));
+        assert_eq!(window.find("note-body").value(), Some("Hello World"));
+
+        // A missing note reports a status message and keeps the selection.
+        let links = from_args(&["app://note/99".to_owned()]);
+        view.update(cx, |view, cx| view.apply_deep_links(links, window, cx));
+        window.render_frame(cx);
+        assert!(
+            window_texts(window)
+                .iter()
+                .any(|text| text == "Note 99 not found")
+        );
+        assert_eq!(window.find("note-title").value(), Some("From Link"));
+
+        // Unknown routes are reported instead of silently ignored.
+        let links = from_args(&["app://bogus/path".to_owned()]);
+        view.update(cx, |view, cx| view.apply_deep_links(links, window, cx));
+        window.render_frame(cx);
+        assert!(
+            window_texts(window)
+                .iter()
+                .any(|text| text == "Unsupported link: app://bogus/path")
+        );
+        assert_eq!(window.find("note-title").value(), Some("From Link"));
+
+        // A valid link clears the previous status.
+        let links = from_args(&["app://note/1".to_owned()]);
+        view.update(cx, |view, cx| view.apply_deep_links(links, window, cx));
+        window.render_frame(cx);
+        assert_eq!(window.find("note-title").value(), Some("First"));
+        assert!(window.try_find("status-message").is_none());
+    })
+    .unwrap();
+
+    let document = stored_document(&paths);
+    assert_eq!(document.notes().len(), 3);
+    assert_eq!(document.notes()[0].id, NoteId::new(3));
+    assert_eq!(document.notes()[0].title, "From Link");
+    assert_eq!(document.notes()[0].body, "Hello World");
+}
+
+#[gpui_kit::test]
+fn forwarded_launch_url_reaches_the_running_window_through_the_socket(
+    cx: &mut TestAppContext,
+) {
+    let dir = TempDir::new("instance-delivery");
+    let paths = AppPaths::from_root(dir.path());
+    write_notes(
+        &paths,
+        vec![
+            Note::new(NoteId::new(1), "First", "one", 1),
+            Note::new(NoteId::new(2), "Second", "two", 2),
+        ],
+    );
+    let (handle, view) = open_app(cx, paths);
+    let window_handle: gpui_kit::AnyWindowHandle = handle.into();
+
+    let socket_dir = ShortDir::new("delivery");
+    let socket = socket_dir.path().join("instance.sock");
+    let inbox = Inbox::new();
+    let startup = claim_with_socket(&socket, &["app://note/1".to_owned()], &inbox);
+    let Startup::Primary {
+        server: Some(server),
+        warning: None,
+    } = startup
+    else {
+        panic!("first launch should become the primary instance");
+    };
+
+    // A second launch connects to the primary and forwards its URL, then exits.
+    // The server queues the argument list in the inbox; the foreground task is
+    // started below so the test scheduler never sees a wake from another thread.
+    let second = claim_with_socket(
+        &socket,
+        &["app://note/2".to_owned()],
+        &Inbox::new(),
+    );
+    assert!(matches!(second, Startup::Forwarded));
+
+    cx.update(|cx| {
+        spawn_link_delivery(
+            cx,
+            window_handle,
+            view.clone(),
+            inbox,
+            Vec::new(),
+            None,
+        );
+    });
+    cx.run_until_parked();
+
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("note-title").value(), Some("Second"));
+        assert_eq!(window.find("note-body").value(), Some("two"));
+    })
+    .unwrap();
+    drop(server);
+}
+
+#[gpui_kit::test]
+fn startup_args_are_applied_once_the_window_opens(cx: &mut TestAppContext) {
+    let dir = TempDir::new("startup-link");
+    let paths = AppPaths::from_root(dir.path());
+    write_notes(
+        &paths,
+        vec![
+            Note::new(NoteId::new(1), "First", "one", 1),
+            Note::new(NoteId::new(2), "Second", "two", 2),
+        ],
+    );
+    let (handle, view) = open_app(cx, paths);
+    let window_handle: gpui_kit::AnyWindowHandle = handle.into();
+    cx.update(|cx| {
+        spawn_link_delivery(
+            cx,
+            window_handle,
+            view.clone(),
+            Inbox::new(),
+            vec!["app://note/2".to_owned()],
+            None,
+        );
+    });
+    cx.run_until_parked();
+
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("note-title").value(), Some("Second"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn inbox_queues_cross_thread_messages_and_wakes_a_parked_waiter(cx: &mut TestAppContext) {
+    fn assert_send<T: Send>() {}
+    assert_send::<app::instance::InboxSender>();
+
+    // A push from another thread while no waiter is parked is queued for the
+    // next poll (the test scheduler rejects wakes from foreign threads).
+    let inbox = Inbox::new();
+    let sender = inbox.sender();
+    std::thread::spawn(move || sender.push(vec!["from-thread".to_owned()]))
+        .join()
+        .unwrap();
+    let received = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = Rc::clone(&received);
+    let task = cx.spawn(move |_| async move {
+        let args = inbox.recv().await;
+        *sink.borrow_mut() = args;
+    });
+    cx.run_until_parked();
+    assert_eq!(*received.borrow(), vec!["from-thread".to_owned()]);
+    drop(task);
+
+    // A parked waiter is woken by a push.
+    let inbox = Inbox::new();
+    let sender = inbox.sender();
+    let woke = Rc::new(Cell::new(false));
+    let done = Rc::clone(&woke);
+    let task = cx.spawn(move |_| async move {
+        let args = inbox.recv().await;
+        assert_eq!(args, vec!["wake".to_owned()]);
+        done.set(true);
+    });
+    cx.run_until_parked();
+    assert!(!woke.get(), "waiter is still parked before any push");
+    sender.push(vec!["wake".to_owned()]);
+    cx.run_until_parked();
+    assert!(woke.get(), "pushing a message wakes the foreground waiter");
+    drop(task);
+}
+
+#[test]
+fn claim_elects_primary_forwards_second_launch_and_degrades_on_errors() {
+    let socket_dir = ShortDir::new("claim");
+    let socket = socket_dir.path().join("instance.sock");
+    let inbox = Inbox::new();
+    let startup = claim_with_socket(&socket, &["app://note/1".to_owned()], &inbox);
+    let Startup::Primary {
+        server: Some(server),
+        warning: None,
+    } = startup
+    else {
+        panic!("first launch should become the primary instance");
+    };
+    assert_eq!(server.path(), socket);
+
+    let second = claim_with_socket(
+        &socket,
+        &["app://note/2".to_owned()],
+        &Inbox::new(),
+    );
+    assert!(matches!(second, Startup::Forwarded));
+    assert_eq!(
+        inbox.try_recv(),
+        Some(vec!["app://note/2".to_owned()])
+    );
+    assert_eq!(inbox.try_recv(), None);
+
+    drop(server);
+    assert!(!socket.exists());
+
+    // A socket path that cannot be created degrades to a normal launch.
+    let blocker = socket_dir.path().join("blocker");
+    std::fs::write(&blocker, b"not a directory").unwrap();
+    let broken = blocker.join("instance.sock");
+    let degraded = claim_with_socket(&broken, &[], &Inbox::new());
+    assert!(matches!(
+        degraded,
+        Startup::Primary {
+            server: None,
+            warning: Some(_)
+        }
+    ));
 }

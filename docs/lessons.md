@@ -152,4 +152,28 @@ capturing a new key. Register an app-level interceptor with
 call the view) and call `cx.stop_propagation()` there while capturing; the
 interceptor runs before key binding resolution, so pressing an already-bound
 key records it instead of triggering the action.
+
+## Waking foreground tasks from a socket thread
+
+`app::instance::Inbox` is a tiny single-consumer queue: `InboxSender::push`
+runs on the single-instance listener thread, stores the message and calls the
+stored `Waker`. With the real platform that is fine — the foreground
+executor's `schedule_local` goes through `dispatch_on_main_thread`. GPUI's
+`TestScheduler`, however, panics (`assert_correct_thread`) when a runnable is
+scheduled from another thread. Tests therefore let forwarded messages queue in
+the inbox *before* polling `Inbox::recv` (the first poll sees the queue and
+returns `Ready` on the test thread), and only exercise the waker with a push
+made on the test thread itself. Keep the same shape when adding tests around
+`spawn_link_delivery`.
+
+## Single-instance socket paths and shutdown
+
+Unix socket paths are limited by `SUN_LEN` (about 104 bytes on macOS). The
+production path is short (`$XDG_RUNTIME_DIR/<id>.sock` or
+`<data_dir>/instance.sock`), but tests that build a temp directory under
+`$TMPDIR` easily exceed it — use the short `/tmp/g13-...` helper in the tests.
+`InstanceServer::start` polls a non-blocking listener every 5 ms instead of
+blocking in `accept()`, so dropping `ServerHandle` joins promptly even if the
+socket file was removed from underneath it. `ServerHandle` must stay alive for
+the whole app run; in standard/full the delivery task owns it.
 {% endif %}
