@@ -77,6 +77,16 @@ it lists the house rules, module conventions and common commands.
 - Other crate updates go through `cargo update -p <crate>` and the same gates.
   Do not add git fork patches; document any unavoidable workaround in an ADR.
 
+{% if preset == "full" %}
+## Releasing
+
+Releases are automated from conventional commits: merge the release-please PR
+to create the draft release and tag, which dispatches `release.yml`
+(cargo-dist) and `macos-app.yml` (macOS `.app` zip). Change
+`dist-workspace.toml` and run `dist generate` rather than editing
+`.github/workflows/release.yml` by hand. See [README.md](README.md#releasing).
+{% endif %}
+
 ## Repository hygiene
 
 - Do not commit `target/` (including `target/screens/` renders,

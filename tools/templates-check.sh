@@ -143,8 +143,10 @@ if [ "$STATIC" -eq 0 ]; then
   fi
 fi
 NEEDS_STANDARD=0
+NEEDS_FULL=0
 for preset in "${PRESETS[@]}"; do
   if [ "$preset" != "minimal" ]; then NEEDS_STANDARD=1; fi
+  if [ "$preset" = "full" ]; then NEEDS_FULL=1; fi
 done
 if [ "$NEEDS_STANDARD" -eq 1 ]; then
   for tool in cargo-deny cargo-machete gitleaks lefthook; do
@@ -161,6 +163,16 @@ if [ "$NEEDS_STANDARD" -eq 1 ]; then
       fail "sccache on PATH"
     fi
   fi
+fi
+if [ "$NEEDS_FULL" -eq 1 ]; then
+  # cargo-dist installs its binary as `dist`; cargo-about is a cargo subcommand.
+  for tool in dist cargo-about; do
+    if command -v "$tool" >/dev/null 2>&1; then
+      pass "$tool on PATH ($("$tool" --version 2>&1 | head -n 1))"
+    else
+      fail "$tool on PATH"
+    fi
+  done
 fi
 echo "work dir: $WORK_DIR"
 echo "target dir: $CARGO_TARGET_DIR"
@@ -297,6 +309,21 @@ for preset in "${PRESETS[@]}"; do
     while IFS= read -r file; do note "leftover: ${file#"$dir"/}"; done <<<"$leftovers"
   fi
 
+  if [ "$preset" = "full" ]; then
+    if grep -q '^cargo-dist = ' "$dir/mise.toml" && \
+       grep -q 'github:EmbarkStudios/cargo-about' "$dir/mise.toml"; then
+      pass "full: mise.toml includes cargo-dist and cargo-about"
+    else
+      fail "full: mise.toml includes cargo-dist and cargo-about"
+    fi
+  else
+    if grep -qE 'cargo-dist|cargo-about' "$dir/mise.toml"; then
+      fail "$preset: mise.toml excludes full release tools"
+    else
+      pass "$preset: mise.toml excludes full release tools"
+    fi
+  fi
+
   steps=(
     "fmt|cargo fmt --all -- --check"
     "taplo|taplo fmt --check"
@@ -311,6 +338,11 @@ for preset in "${PRESETS[@]}"; do
       "gitleaks|gitleaks dir --config .gitleaks.toml --no-banner --redact ."
       "lefthook|lefthook validate"
     )
+  fi
+  if [ "$preset" = "full" ]; then
+    # Mirrors the full `mise run check`: the dist-generated release workflow
+    # must match `dist-workspace.toml`.
+    steps+=("dist|dist generate --check")
   fi
   if [ "$STATIC" -eq 0 ]; then
     # The `screens` binary is excluded: standard/full compare against baselines

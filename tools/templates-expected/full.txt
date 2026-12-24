@@ -1,15 +1,19 @@
 # Exact generated file tree for `preset=full`.
-# full = standard + the full-only files below. When ticket 15 adds full
-# modules, add them here and list them in `[conditional.'preset != "full"']
-# ignore` in cargo-generate.toml.
+# full = standard + the full-only release files below (build commit injection,
+# release-please, cargo-dist, macOS .app). They are listed in
+# `[conditional.'preset != "full"'] ignore` in cargo-generate.toml.
 # One relative path per line; keep sorted (`LC_ALL=C sort`).
 .cargo/config.toml
 .config/nextest.toml
 .github/renovate.json
 .github/workflows/ci.yml
+.github/workflows/macos-app.yml
+.github/workflows/release-please.yml
+.github/workflows/release.yml
 .github/workflows/screens-update.yml
 .gitignore
 .gitleaks.toml
+.release-please-manifest.json
 .taplo.toml
 AGENTS.md
 CLAUDE.md
@@ -24,6 +28,7 @@ clippy.toml
 crates/app/Cargo.toml
 crates/app/assets/icon.svg
 crates/app/assets/theme.json
+crates/app/build.rs
 crates/app/src/about.rs
 crates/app/src/actions.rs
 crates/app/src/app.rs
@@ -42,6 +47,7 @@ crates/app/src/palette.rs
 crates/app/src/settings.rs
 crates/app/src/theme.rs
 crates/app/tests/common/mod.rs
+crates/app/tests/full.rs
 crates/app/tests/it.rs
 crates/app/tests/screens.rs
 crates/app/tests/screens/approved.rs
@@ -64,6 +70,7 @@ crates/core/tests/common/mod.rs
 crates/core/tests/it.rs
 crates/core/tests/single_instance.rs
 deny.toml
+dist-workspace.toml
 docs/adr/0001-build-on-gpui-kit.md
 docs/adr/0002-headless-core-and-test-layout.md
 docs/adr/0003-agent-loop.md
@@ -74,7 +81,9 @@ docs/lessons.md
 docs/upgrading.md
 lefthook.yml
 mise.toml
+release-please-config.json
 rustfmt.toml
+tools/bundle/macos-release.sh
 tools/check-commit-msg.sh
 tools/driver-common.sh
 tools/perf.sh
@@ -82,3 +91,4 @@ tools/rename.sh
 tools/screens.sh
 tools/screens/Dockerfile
 tools/shot.sh
+version.txt

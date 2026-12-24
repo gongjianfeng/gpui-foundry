@@ -1,11 +1,13 @@
 //! About page and opt-in update checks (standard/full).
 //!
 //! [`AboutInfo`] reads static application metadata from Cargo and the
-//! optional `BUILD_COMMIT` environment variable. Update checks are **off by
-//! default**: [`UpdateState`] only calls the injected [`UpdateFetcher`] after
-//! the user enables them, and the bundled [`NoNetworkFetcher`] never touches
-//! the network. Tests inject a fake fetcher through `AppView` to exercise the
-//! available, up-to-date and failure paths.
+//! optional `BUILD_COMMIT` environment variable (injected at compile time by
+//! `build.rs` in the full preset). The version row renders
+//! [`AboutInfo::version_with_commit`], so it includes the commit SHA. Update
+//! checks are **off by default**: [`UpdateState`] only calls the injected
+//! [`UpdateFetcher`] after the user enables them, and the bundled
+//! [`NoNetworkFetcher`] never touches the network. Tests inject a fake fetcher
+//! through `AppView` to exercise the available, up-to-date and failure paths.
 //!
 //! The update preference lives under `update_checks` in `settings.json`;
 //! `app.rs` reads and persists it and passes localized labels into
@@ -40,8 +42,9 @@ pub struct AboutInfo {
 impl AboutInfo {
     /// Reads the metadata bundled into this binary.
     ///
-    /// `BUILD_COMMIT` is read at compile time; release tooling can set it to
-    /// the commit SHA so bug reports identify the exact build.
+    /// `BUILD_COMMIT` is read at compile time; the full preset's `build.rs`
+    /// sets it to the commit SHA (CI variable, local git SHA or `dev`), so
+    /// bug reports identify the exact build.
     #[must_use]
     pub fn bundled() -> Self {
         Self {
@@ -50,6 +53,16 @@ impl AboutInfo {
             license: env!("CARGO_PKG_LICENSE"),
             commit: option_env!("BUILD_COMMIT").unwrap_or("dev"),
         }
+    }
+
+    /// Version text shown on the About page, including the build commit (for
+    /// example `0.1.0 (abc1234)` or `0.1.0 (dev)`).
+    ///
+    /// Update checks still compare the bare [`AboutInfo::version`]; only the
+    /// displayed text appends the commit.
+    #[must_use]
+    pub fn version_with_commit(&self) -> String {
+        format!("{} ({})", self.version, self.commit)
     }
 }
 
@@ -262,6 +275,7 @@ impl RenderOnce for AboutPage {
         let muted_foreground = theme.muted_foreground;
         let labels = self.labels;
         let info = self.info;
+        let version = info.version_with_commit();
         let status = self.status;
         let update_enabled = self.update_enabled;
         let toggle_label = labels.update_toggle(update_enabled);
@@ -324,7 +338,7 @@ impl RenderOnce for AboutPage {
                             .text_2xl()
                             .child(info.name),
                     )
-                    .child(row("about-version", labels.version, info.version))
+                    .child(row("about-version", labels.version, &version))
                     .child(row("about-license", labels.license, info.license))
                     .child(row("about-build", labels.build, info.commit))
                     .child(div().flex().items_center().gap_2().child(
@@ -478,6 +492,28 @@ mod tests {
         assert_eq!(info.license, env!("CARGO_PKG_LICENSE"));
         assert!(info.license.contains("MIT"));
         assert_ne!(info.commit, "");
+        assert_eq!(
+            info.version_with_commit(),
+            format!("{} ({})", info.version, info.commit)
+        );
+    }
+
+    #[test]
+    fn version_display_includes_injected_commit_or_dev_fallback() {
+        let with_sha = AboutInfo {
+            name: "demo",
+            version: "0.1.0",
+            license: "MIT OR Apache-2.0",
+            commit: "abc1234",
+        };
+        assert_eq!(with_sha.version_with_commit(), "0.1.0 (abc1234)");
+        assert_eq!(with_sha.version, "0.1.0");
+
+        let fallback = AboutInfo {
+            commit: "dev",
+            ..with_sha
+        };
+        assert_eq!(fallback.version_with_commit(), "0.1.0 (dev)");
     }
 
     #[test]

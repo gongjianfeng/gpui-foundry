@@ -207,6 +207,14 @@ hand-off and the `app://` URL scheme (`app://note/<id>`,
 described above; `minimal` omits those files, tools and tasks. `full` reserves
 the release toolchain and the P3 ecosystem modules. `docs/features.md` compares
 the three presets.
+{% if preset == "full" %}
+`full` also installs `cargo-dist` (the `dist` binary) and
+`cargo-about`, injects the build commit (`crates/app/build.rs`, shown as
+`version (commit)` on the About page), and ships the release pipeline
+(`release-please.yml`, `release.yml` generated from `dist-workspace.toml`, and
+the `macos-15` `.app` zip workflow). `mise run check` also runs
+`dist generate --check`. See [README.md](README.md#releasing).
+{% endif %}
 
 ## Troubleshooting
 

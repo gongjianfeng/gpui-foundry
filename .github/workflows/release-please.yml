@@ -1,0 +1,43 @@
+name: Release please
+
+# release-please turns conventional commits into version PRs, then creates a
+# draft GitHub Release and tag (vX.Y.Z). GitHub does not trigger other
+# workflows from events created with GITHUB_TOKEN (tag pushes and releases),
+# so the release workflows are dispatched here with `gh workflow run`
+# (workflow_dispatch is exempt from that rule).
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-please-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    name: release-please
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the draft release and its tag
+      pull-requests: write # open and update the release PR
+      actions: write # dispatch release.yml and macos-app.yml
+    steps:
+      - id: release
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+      - name: Dispatch release workflows
+        if: ${{ steps.release.outputs.release_created == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.release.outputs.tag_name }}
+        run: |
+          gh workflow run release.yml --ref "$TAG" -f "tag=$TAG"
+          gh workflow run macos-app.yml --ref "$TAG" -f "tag=$TAG"

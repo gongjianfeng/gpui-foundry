@@ -72,6 +72,10 @@ jobs:
           mise exec -- gitleaks dir --config .gitleaks.toml --no-banner --redact .
           mise exec -- lefthook validate
 #{% endif %}
+#{% if preset == "full" %}
+      - name: Release workflow is current
+        run: mise exec -- dist generate --check
+#{% endif %}
       - name: Clippy
         run: mise exec -- cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 

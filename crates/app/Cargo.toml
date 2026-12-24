@@ -5,6 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Desktop shell for {{project-name}}, built on gpui-kit."
+{% if preset == "full" %}
+# cargo-dist reads this URL to identify the GitHub release repository.
+# Replace OWNER with your GitHub user or organization before releasing.
+repository = "https://github.com/OWNER/{{project-name}}"
+{% endif %}
 autotests = false
 
 [lib]
@@ -45,3 +50,9 @@ path = "tests/it.rs"
 [[test]]
 name = "screens"
 path = "tests/screens.rs"
+{% if preset == "full" -%}
+# Release-pipeline checks: BUILD_COMMIT injection and release config presence.
+[[test]]
+name = "full"
+path = "tests/full.rs"
+{% endif -%}
