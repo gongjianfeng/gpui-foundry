@@ -74,9 +74,6 @@ impl From<serde_json::Error> for KeybindingsError {
     }
 }
 
-/// User key overrides: action id -> replacement key strokes.
-pub type Overrides = BTreeMap<String, Vec<String>>;
-
 /// Key overrides backed by a JSON object in `prefs.json`.
 #[derive(Debug, Clone)]
 pub struct Keybindings {
@@ -141,11 +138,13 @@ impl Keybindings {
         &self.path
     }
 
-    /// Returns the recognised overrides, ignoring unknown-shaped entries.
+    /// Returns the recognised overrides, ignoring unknown-shaped entries and
+    /// empty key lists. The map has the same shape as the action registry's
+    /// `KeyOverrides` (action id -> key strokes).
     #[must_use]
-    pub fn overrides(&self) -> Overrides {
+    pub fn overrides(&self) -> BTreeMap<String, Vec<String>> {
         let Some(Value::Object(map)) = self.values.get(KEYBINDINGS_KEY) else {
-            return Overrides::new();
+            return BTreeMap::new();
         };
         map.iter()
             .filter_map(|(action_id, value)| {
@@ -173,15 +172,6 @@ impl Keybindings {
     #[must_use]
     pub fn is_overridden(&self, action_id: &str) -> bool {
         self.overrides().contains_key(action_id)
-    }
-
-    /// Returns the effective keys for `action_id`: the override when present,
-    /// otherwise `defaults`.
-    #[must_use]
-    pub fn effective_keys(&self, action_id: &str, defaults: &[&str]) -> Vec<String> {
-        self.overrides().get(action_id).cloned().unwrap_or_else(|| {
-            defaults.iter().map(|key| (*key).to_owned()).collect()
-        })
     }
 
     /// Sets the replacement keys for `action_id`, preserving every other entry.
@@ -547,10 +537,8 @@ mod tests {
         let dir = TempDir::new("keybindings-missing");
         let keybindings = Keybindings::load(dir.path().join("prefs.json")).unwrap();
         assert!(keybindings.overrides().is_empty());
-        assert_eq!(
-            keybindings.effective_keys("new-note", &["secondary-n"]),
-            vec!["secondary-n".to_owned()]
-        );
+        assert!(keybindings.override_for("new-note").is_none());
+        assert!(!keybindings.is_overridden("new-note"));
     }
 
     #[test]
@@ -571,15 +559,15 @@ mod tests {
         );
         let mut keybindings = Keybindings::load(&path).unwrap();
         assert_eq!(
-            keybindings.effective_keys("new-note", &["secondary-n"]),
-            vec!["secondary-alt-n".to_owned()]
+            keybindings
+                .overrides()
+                .get("new-note")
+                .map(Vec::as_slice),
+            Some(&["secondary-alt-n".to_owned()][..])
         );
-        assert_eq!(
-            keybindings.effective_keys("delete-note", &["secondary-shift-d"]),
-            vec!["secondary-shift-d".to_owned()]
-        );
-        assert!(keybindings.is_overridden("new-note"));
         assert!(!keybindings.is_overridden("delete-note"));
+        assert_eq!(keybindings.override_for("delete-note"), None);
+        assert!(keybindings.is_overridden("new-note"));
 
         keybindings.set("delete-note", ["secondary-alt-d".to_owned()]);
         keybindings.save().unwrap();
@@ -621,13 +609,15 @@ mod tests {
         let path = dir.path().join("prefs.json");
         write_prefs(
             &path,
-            r#"{"keybindings": {"new-note": ["secondary-alt-n"], "odd": 42}, "keep": true}"#,
+            r#"{"keybindings": {"new-note": ["secondary-alt-n"], "delete-note": [], "odd": 42}, "keep": true}"#,
         );
         let mut keybindings = Keybindings::load(&path).unwrap();
         assert_eq!(
             keybindings.overrides(),
-            Overrides::from([("new-note".to_owned(), vec!["secondary-alt-n".to_owned()])])
+            BTreeMap::from([("new-note".to_owned(), vec!["secondary-alt-n".to_owned()])]),
+            "empty override arrays are ignored"
         );
+        assert!(!keybindings.is_overridden("delete-note"));
         keybindings.set("delete-note", ["secondary-alt-d".to_owned()]);
         keybindings.save().unwrap();
         let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();

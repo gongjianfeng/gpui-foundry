@@ -60,19 +60,7 @@ impl History {
         &mut self,
         apply: impl FnOnce(&Edit) -> Result<Edit, E>,
     ) -> Result<bool, E> {
-        let Some(edit) = self.undo.pop() else {
-            return Ok(false);
-        };
-        match apply(&edit) {
-            Ok(inverse) => {
-                self.redo.push(inverse);
-                Ok(true)
-            }
-            Err(error) => {
-                self.undo.push(edit);
-                Err(error)
-            }
-        }
+        step(&mut self.undo, &mut self.redo, apply)
     }
 
     /// Redoes the most recently undone edit through `apply`.
@@ -87,18 +75,31 @@ impl History {
         &mut self,
         apply: impl FnOnce(&Edit) -> Result<Edit, E>,
     ) -> Result<bool, E> {
-        let Some(edit) = self.redo.pop() else {
-            return Ok(false);
-        };
-        match apply(&edit) {
-            Ok(inverse) => {
-                self.undo.push(inverse);
-                Ok(true)
-            }
-            Err(error) => {
-                self.redo.push(edit);
-                Err(error)
-            }
+        step(&mut self.redo, &mut self.undo, apply)
+    }
+}
+
+/// Moves the top edit from `from` to `to` by applying it through `apply`.
+///
+/// On success the inverse returned by `apply` becomes the new top of `to` (so
+/// the reverse direction can replay it). On failure the original edit is put
+/// back, leaving both stacks unchanged.
+fn step<E>(
+    from: &mut Vec<Edit>,
+    to: &mut Vec<Edit>,
+    apply: impl FnOnce(&Edit) -> Result<Edit, E>,
+) -> Result<bool, E> {
+    let Some(edit) = from.pop() else {
+        return Ok(false);
+    };
+    match apply(&edit) {
+        Ok(inverse) => {
+            to.push(inverse);
+            Ok(true)
+        }
+        Err(error) => {
+            from.push(edit);
+            Err(error)
         }
     }
 }

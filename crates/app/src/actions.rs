@@ -228,9 +228,16 @@ pub fn bindings(cx: &App) -> Vec<KeyBinding> {
 /// User key overrides: action id -> replacement key strokes.
 pub type KeyOverrides = BTreeMap<String, Vec<String>>;
 
-fn effective_keys(def: &ActionDef, overrides: &KeyOverrides) -> Vec<String> {
+/// Returns the effective keys for `def`: the non-empty override when present,
+/// otherwise the registry defaults.
+///
+/// An empty override list is treated like no override, so a malformed
+/// `"new-note": []` entry in `prefs.json` falls back to the default keys.
+#[must_use]
+pub fn effective_keys(def: &ActionDef, overrides: &KeyOverrides) -> Vec<String> {
     overrides
         .get(def.id)
+        .filter(|keys| !keys.is_empty())
         .cloned()
         .unwrap_or_else(|| def.keys.iter().map(|key| (*key).to_owned()).collect())
 }
@@ -439,6 +446,37 @@ mod tests {
         assert_eq!(tooltip(NEW_NOTE), "Create a new note (secondary-n)");
         assert_eq!(label("missing"), "missing");
     }
+    {% if preset != "minimal" %}
+
+    #[test]
+    fn effective_keys_uses_overrides_and_falls_back_for_empty_ones() {
+        let def = def(NEW_NOTE).expect("new-note is registered");
+        let empty = KeyOverrides::new();
+        assert_eq!(effective_keys(def, &empty), vec!["secondary-n".to_owned()]);
+
+        let overridden = KeyOverrides::from([(
+            NEW_NOTE.to_owned(),
+            vec!["secondary-alt-n".to_owned()],
+        )]);
+        assert_eq!(
+            effective_keys(def, &overridden),
+            vec!["secondary-alt-n".to_owned()]
+        );
+
+        let blank = KeyOverrides::from([(NEW_NOTE.to_owned(), Vec::new())]);
+        assert_eq!(
+            effective_keys(def, &blank),
+            vec!["secondary-n".to_owned()],
+            "an empty override falls back to the defaults"
+        );
+
+        let other = KeyOverrides::from([("missing".to_owned(), vec!["secondary-f9".to_owned()])]);
+        assert_eq!(
+            effective_keys(def, &other),
+            vec!["secondary-n".to_owned()]
+        );
+    }
+    {% endif %}
 
     #[test]
     fn menus_are_built_from_the_registry() {

@@ -59,6 +59,7 @@ impl Language {
 
 /// Static interface text keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
 pub enum Text {
     /// Notes header title.
     Notes,
@@ -72,6 +73,8 @@ pub enum Text {
     NoteBodyAria,
     /// Sidebar empty state.
     NoNotesYet,
+    /// Display title of a note whose title is blank.
+    Untitled,
     /// Editor empty state.
     SelectOrCreateNote,
     /// Error page heading.
@@ -152,13 +155,14 @@ pub enum Text {
 
 impl Text {
     /// Every text key, for completeness tests.
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 45] = [
         Self::Notes,
         Self::TitlePlaceholder,
         Self::BodyPlaceholder,
         Self::NoteTitleAria,
         Self::NoteBodyAria,
         Self::NoNotesYet,
+        Self::Untitled,
         Self::SelectOrCreateNote,
         Self::ErrorTitle,
         Self::ErrorRetry,
@@ -207,6 +211,7 @@ impl Text {
             Self::NoteTitleAria => ("Note title", "笔记标题"),
             Self::NoteBodyAria => ("Note body", "笔记正文"),
             Self::NoNotesYet => ("No notes yet", "还没有笔记"),
+            Self::Untitled => ("(Untitled)", "（未命名）"),
             Self::SelectOrCreateNote => ("Select or create a note", "选择或创建一条笔记"),
             Self::ErrorTitle => ("Could not load notes", "无法加载笔记"),
             Self::ErrorRetry => ("Retry", "重试"),
@@ -374,6 +379,11 @@ fn action_text(id: &str) -> Option<&'static ActionText> {
     ACTION_TEXTS.iter().find(|entry| entry.id == id)
 }
 
+/// Returns every action id that has localized text.
+pub fn action_ids() -> impl Iterator<Item = &'static str> {
+    ACTION_TEXTS.iter().map(|entry| entry.id)
+}
+
 /// Returns the localized short label for an action id, or `None` when the
 /// registry entry has no translation yet.
 #[must_use]
@@ -422,6 +432,20 @@ mod tests {
             assert_ne!(chinese, "", "{key:?} Chinese message is empty");
             assert_ne!(english, chinese, "{key:?} should be localized");
         }
+    }
+
+    #[test]
+    fn all_lists_every_variant_exactly_once_in_declaration_order() {
+        // Declaring a new variant after the last one bumps its discriminant,
+        // so this length check fails until `ALL` is extended with it.
+        assert_eq!(Text::ALL.len(), Text::DeepLinkUnsupported as usize + 1);
+        for (index, key) in Text::ALL.iter().enumerate() {
+            assert_eq!(*key as usize, index, "{key:?} is out of order");
+        }
+        let mut seen: Vec<usize> = Text::ALL.iter().map(|key| *key as usize).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), Text::ALL.len(), "Text::ALL has duplicates");
     }
 
     #[test]
