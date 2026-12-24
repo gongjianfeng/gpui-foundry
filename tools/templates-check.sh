@@ -311,9 +311,12 @@ for preset in "${PRESETS[@]}"; do
     )
   fi
   if [ "$STATIC" -eq 0 ]; then
+    # The `screens` binary is excluded: standard/full compare against baselines
+    # approved in the Linux container, and a plain host (or runner) is not that
+    # renderer. `mise run screens` and the CI screens-linux job run it instead.
     steps+=(
       "clippy|cargo clippy --workspace --all-targets --all-features --locked -- -D warnings"
-      "nextest|cargo nextest run --workspace --locked"
+      "nextest|cargo nextest run --workspace --locked -E 'not binary(screens)'"
       "build|cargo build --workspace --locked"
     )
   fi

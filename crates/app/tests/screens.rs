@@ -1,21 +1,31 @@
-//! Offscreen screenshot smoke test for the notes window.
+//! Offscreen screenshot test for the notes window.
 //!
 //! This is a separate test binary (`[[test]] name = "screens"`) because it
 //! starts a real headless renderer, unlike `tests/it.rs`, which runs on GPUI's
-//! `TestPlatform` only. On Linux it renders the notes window in light and dark
+//! `TestPlatform` only. On Linux it renders the window in light and dark
 //! through `HeadlessAppContext` + `current_headless_renderer()` (Mesa lavapipe
-//! inside `tools/screens/`) and writes `target/screens/notes.png` and
-//! `target/screens/notes-dark.png`.
+//! inside `tools/screens/`) and writes `target/screens/<name>.png` and
+//! `target/screens/<name>-dark.png`.
 //!
 //! macOS always skips: the real Mac platform can only be created on the main
 //! thread (zed #67713) and tests run on worker threads. A missing renderer
 //! skips locally, but fails when `CI` is set so CI cannot go green without
-//! rendering. `minimal` only smoke-renders (non-blank image); standard/full
-//! compare against approved baselines.
+//! rendering.
+//!
+//! `minimal` smoke-renders the notes screen only (non-blank assertion, no
+//! baseline). standard/full also render the palette and settings pages and,
+//! when `CI` is set, compare every image against the approved Linux baselines
+//! in `crates/app/tests/screens/linux/`; `GPUI_STACK_SHOTS=update`
+//! (`mise run screens -- update`) approves changed images.
 
 #![allow(clippy::unwrap_used)]
 
 mod common;
+{% if preset != "minimal" %}
+// Lives beside the approved baseline PNGs in `tests/screens/`.
+#[path = "screens/approved.rs"]
+mod approved;
+{% endif %}
 
 use std::{
     collections::HashSet,
@@ -40,7 +50,7 @@ use app_core::{
 };
 use common::TempDir;
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, AssetSource, HeadlessAppContext, Task,
+    AnyWindowHandle, AppContext as _, AssetSource, Entity, HeadlessAppContext, Task, WindowBounds,
     platform::{current_headless_renderer, current_platform},
     test::TestWindowExt as _,
 };
@@ -53,18 +63,62 @@ const SETTLE: usize = 8;
 /// which exercises the CI guard on machines that do have a renderer.
 const SIMULATE_NO_RENDERER: &str = "SCREENS_SIMULATE_NO_RENDERER";
 
-/// One screen: its output name and the data it shows.
+/// Switches the opened window to the UI state a screen captures.
+type Prepare = fn(&mut HeadlessAppContext, AnyWindowHandle, &Entity<AppView>);
+
+/// One screen: its output name, the data it shows and the UI state to enter.
 struct Screen {
     name: &'static str,
     seed: fn(&AppPaths),
+    /// Extra state after the window opens; `None` captures the notes view.
+    prepare: Option<Prepare>,
 }
 
-/// Screens captured in light and dark. Keep this list small: `minimal` is a
-/// smoke check; standard/full add representative screens (ticket 14).
+// Screens captured in light and dark. Keep this list small: approved
+// baselines are reviewed by hand, so only representative screens belong here.
+{% if preset == "minimal" %}
 const SCREENS: &[Screen] = &[Screen {
     name: "notes",
     seed: seed_notes,
+    prepare: None,
 }];
+{% else %}
+const SCREENS: &[Screen] = &[
+    Screen {
+        name: "notes",
+        seed: seed_notes,
+        prepare: None,
+    },
+    Screen {
+        name: "palette",
+        seed: seed_notes,
+        prepare: Some(prepare_palette),
+    },
+    Screen {
+        name: "settings",
+        seed: seed_notes,
+        prepare: Some(prepare_settings),
+    },
+];
+{% endif %}
+
+{% if preset != "minimal" %}
+/// Opens the command palette over the seeded notes.
+fn prepare_palette(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, view: &Entity<AppView>) {
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |view, cx| view.open_palette(window, cx));
+    })
+    .expect("open the palette for the palette screen");
+}
+
+/// Opens the keybindings settings page over the seeded notes.
+fn prepare_settings(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, view: &Entity<AppView>) {
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |view, cx| view.open_keybindings(window, cx));
+    })
+    .expect("open the settings page for the settings screen");
+}
+{% endif %}
 
 #[test]
 fn renders_notes_window_in_light_and_dark() {
@@ -155,13 +209,16 @@ fn save_and_check(screen: &Screen, dark: bool, file_name: &str) -> RgbaImage {
         width > 0 && height > 0,
         "{file_name}: screenshot must not be empty"
     );
+    assert_eq!(
+        (width, height),
+        expected_size(),
+        "{file_name}: screenshot size must match the window bounds at the headless 2x scale"
+    );
     let colors = distinct_colors(&captured);
     assert!(
         colors > 2,
         "{file_name}: screenshot looks blank ({colors} distinct color(s))"
     );
-    // `minimal` stops at the smoke assertions; standard/full compare the
-    // captured image against approved baselines here (ticket 14).
     let path = save_png(file_name, &captured);
     let decoded = image::open(&path).expect("saved screenshot opens as an image");
     assert_eq!(
@@ -173,7 +230,24 @@ fn save_and_check(screen: &Screen, dark: bool, file_name: &str) -> RgbaImage {
         "screens: wrote {} ({width}x{height}, {colors} colors)",
         path.display()
     );
+    {% if preset != "minimal" %}
+    approved::check(file_name, &captured);
+    {% endif %}
     captured
+}
+
+/// Pixel size of the real window on the headless test platform's fixed 2x
+/// scale. Derived from `window_options()` so a window-size change shows up as
+/// a deliberate baseline difference instead of passing silently.
+fn expected_size() -> (u32, u32) {
+    const SCALE: u32 = 2;
+    let Some(WindowBounds::Windowed(bounds)) = window_options().window_bounds else {
+        panic!("window_options sets windowed bounds");
+    };
+    (
+        u32::from(bounds.size.width) * SCALE,
+        u32::from(bounds.size.height) * SCALE,
+    )
 }
 
 /// Seeds the notes file shown in the screenshot.
@@ -240,7 +314,11 @@ fn capture(screen: &Screen, dark: bool) -> RgbaImage {
         })
     });
     cx.run_until_parked();
-    let (handle, _view) = ready(opening).expect("open_window failed");
+    let (handle, view) = ready(opening).expect("open_window failed");
+    if let Some(prepare) = screen.prepare {
+        prepare(&mut cx, handle, &view);
+        cx.run_until_parked();
+    }
 
     settle(&mut cx, handle);
     cx.capture_screenshot(handle)

@@ -6,6 +6,7 @@
 .cargo/config.toml
 .config/nextest.toml
 .github/workflows/ci.yml
+.github/workflows/screens-update.yml
 .gitignore
 .gitleaks.toml
 .taplo.toml
@@ -41,6 +42,13 @@ crates/app/src/theme.rs
 crates/app/tests/common/mod.rs
 crates/app/tests/it.rs
 crates/app/tests/screens.rs
+crates/app/tests/screens/approved.rs
+crates/app/tests/screens/linux/notes-dark.png
+crates/app/tests/screens/linux/notes.png
+crates/app/tests/screens/linux/palette-dark.png
+crates/app/tests/screens/linux/palette.png
+crates/app/tests/screens/linux/settings-dark.png
+crates/app/tests/screens/linux/settings.png
 crates/app/tests/standard.rs
 crates/core/Cargo.toml
 crates/core/src/domain.rs

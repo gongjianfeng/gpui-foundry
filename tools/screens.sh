@@ -2,8 +2,15 @@
 # Render the offscreen screenshots in a Linux container.
 #
 # Usage:
-#   mise run screens            # render and check (minimal is a smoke check)
-#   mise run screens -- update  # approve new baselines (standard/full, ticket 14)
+#   mise run screens            # render and compare (minimal is a smoke check)
+#   mise run screens -- update  # approve changed baselines (standard/full)
+#
+# `CI=1` is set inside the container: standard/full compare against the
+# approved Linux baselines under `crates/app/tests/screens/linux/`, write
+# `target/screens/<name>.diff.png` and fail when a screen changed, and only
+# rewrite baselines in `update` mode (`GPUI_STACK_SHOTS=update`). Review every
+# changed PNG by hand before committing it. A bare `cargo nextest` run outside
+# CI only saves renders.
 #
 # Needs Docker (OrbStack or Docker Desktop). The container runs on the host
 # architecture (native arm64 on Apple silicon; never `--platform` emulation).
