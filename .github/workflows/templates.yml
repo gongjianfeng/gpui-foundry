@@ -52,6 +52,7 @@ jobs:
           bash -n tools/rename.sh
           bash -n tools/screens.sh
           bash -n tools/check-commit-msg.sh
+          bash -n tools/bundle/macos-release.sh
           bash -n mise-tasks/templates-check
       - name: Template typos
         run: mise exec -- typos
@@ -60,11 +61,16 @@ jobs:
           mise exec -- taplo fmt --check
           cargo-generate.toml _typos.toml clippy.toml .taplo.toml
           .config/nextest.toml mise.toml deny.toml .gitleaks.toml
-          .cargo/config.toml
+          .cargo/config.toml dist-workspace.toml
+      - name: Template release config parses
+        run: |
+          python3 -m json.tool release-please-config.json >/dev/null
+          python3 -m json.tool .release-please-manifest.json >/dev/null
       - name: Generated presets static checks (file tree, fmt, taplo, typos, gates)
         run: |
           mise run templates-check -- minimal --static
           mise run templates-check -- standard --static
+          mise run templates-check -- full --static
 
   test-linux:
     name: test-linux

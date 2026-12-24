@@ -22,7 +22,15 @@ ignore = [
 # Binary files are copied verbatim: running Liquid over a PNG corrupts it and
 # cargo-generate aborts the whole generation. `exclude` only skips template
 # rendering; pruning stays in the `ignore` lists below.
-exclude = ["crates/app/tests/screens/linux/*.png"]
+# The release workflows are also excluded: they contain GitHub `${{ ... }}`
+# expressions (not Liquid) and are copied verbatim. `release.yml` is generated
+# by cargo-dist (`dist generate`) and must stay byte-identical.
+exclude = [
+  "crates/app/tests/screens/linux/*.png",
+  ".github/workflows/release.yml",
+  ".github/workflows/release-please.yml",
+  ".github/workflows/macos-app.yml",
+]
 
 [placeholders.preset]
 type = "string"
@@ -31,9 +39,23 @@ choices = ["minimal", "standard", "full"]
 default = "minimal"
 
 # Full-only files: dropped unless preset == "full".
-# Add full-only modules here as they land (later tickets).
+# Keep in sync with `tools/templates-expected/full.txt` (the self-check fails
+# on any drift). Full adds the build-commit script, release-please, the
+# cargo-dist config and its generated release workflow, and the macOS `.app`
+# bundler.
 [conditional.'preset != "full"']
-ignore = []
+ignore = [
+  ".github/workflows/macos-app.yml",
+  ".github/workflows/release-please.yml",
+  ".github/workflows/release.yml",
+  ".release-please-manifest.json",
+  "crates/app/build.rs",
+  "crates/app/tests/full.rs",
+  "dist-workspace.toml",
+  "release-please-config.json",
+  "tools/bundle/macos-release.sh",
+  "version.txt",
+]
 
 # Standard-only files: dropped when preset == "minimal".
 [conditional.'preset == "minimal"']

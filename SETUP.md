@@ -166,6 +166,14 @@ update checks (off by default){% if preset != "minimal" %}, single-instance
 hand-off and the `app://` URL scheme (`app://note/<id>`,
 `app://new?title=..&body=..`){% endif %}, plus the standard toolchain
 described above; `minimal` omits those files, tools and tasks.
+{% if preset == "full" %}
+`full` additionally installs `cargo-dist` (the `dist` binary) and
+`cargo-about`, injects the build commit (`crates/app/build.rs`, shown as
+`version (commit)` on the About page), and ships the release pipeline
+(`release-please.yml`, `release.yml` generated from `dist-workspace.toml`, and
+the `macos-15` `.app` zip workflow). `mise run check` also runs
+`dist generate --check`. See [README.md](README.md#releasing).
+{% endif %}
 
 ## Troubleshooting
 

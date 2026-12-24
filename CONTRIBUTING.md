@@ -58,6 +58,16 @@ it lists the house rules, module conventions and common commands.
   for looking only and never replace approval. Local runs without `CI` never
   compare or rewrite baselines.
 
+{% if preset == "full" %}
+## Releasing
+
+Releases are automated from conventional commits: merge the release-please PR
+to create the draft release and tag, which dispatches `release.yml`
+(cargo-dist) and `macos-app.yml` (macOS `.app` zip). Change
+`dist-workspace.toml` and run `dist generate` rather than editing
+`.github/workflows/release.yml` by hand. See [README.md](README.md#releasing).
+{% endif %}
+
 ## Repository hygiene
 
 - Do not commit `target/` (including `target/screens/` renders), local data

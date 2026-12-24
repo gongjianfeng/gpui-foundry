@@ -42,7 +42,7 @@ export OLD="$old_name" NEW="$new_name"
 find "$root" \
   \( -path "$root/.git" -o -path "$root/target" \) -prune -o \
   -type f \( -name '*.rs' -o -name '*.toml' -o -name '*.md' -o -name '*.yml' \
-             -o -name '*.sh' -o -name 'Cargo.lock' \) -print0 |
+             -o -name '*.json' -o -name '*.sh' -o -name 'Cargo.lock' \) -print0 |
   xargs -0 perl -pi -e '
     s/\Q$ENV{OLD}\E-(core|app)\b/$ENV{NEW}-$1/g;
     s/(Application Support\/)\Q$ENV{OLD}\E(?![\w-])/$1$ENV{NEW}/g;
@@ -52,6 +52,7 @@ find "$root" \
     s/^# \Q$ENV{OLD}\E\b/# $ENV{NEW}/;
     s/^name = "\Q$ENV{OLD}\E"$/name = "$ENV{NEW}"/;
     s/(pub const APP_ID: &str = ")\Q$ENV{OLD}\E(";)/$1$ENV{NEW}$2/;
+    s/^(\s*"component": ")\Q$ENV{OLD}\E(")/$1$ENV{NEW}$2/;
     s/(Desktop (?:application|shell) for )\Q$ENV{OLD}\E\b/$1$ENV{NEW}/;
     s/^\Q$ENV{OLD}\E is a two-crate/$ENV{NEW} is a two-crate/;
     s/(`)\Q$ENV{OLD}\E(` placeholders are rendered)/$1$ENV{NEW}$2/;

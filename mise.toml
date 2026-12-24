@@ -14,6 +14,12 @@ gitleaks = "8.30.1"
 lefthook = "2.3.3"
 sccache = "0.21.0"
 #{% endif %}
+#{% if preset == "full" %}
+# Full-only release toolchain. `cargo-dist` installs the `dist` binary;
+# `cargo-about` is installed from its GitHub release assets.
+cargo-dist = "0.34.0"
+"github:EmbarkStudios/cargo-about" = "0.9.3"
+#{% endif %}
 [tasks.app]
 description = "Run the desktop application window"
 run = "cargo run -p {{project-name}}-app"
@@ -33,6 +39,9 @@ run = [
   "cargo deny check",
   "gitleaks dir --config .gitleaks.toml --no-banner --redact .",
   "lefthook validate",
+  #{% endif %}
+  #{% if preset == "full" %}
+  "dist generate --check",
   #{% endif %}
   "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings",
   "cargo nextest run --workspace --locked",

@@ -660,6 +660,7 @@ fn about_page_shows_app_info_and_update_checks_default_off(cx: &mut TestAppConte
         assert_eq!(window.find("about-name").label(), Some(info.name));
         let version = window.find("about-version").label().unwrap().to_owned();
         assert!(version.contains(info.version), "{version}");
+        assert!(version.contains(info.commit), "{version}");
         let license = window.find("about-license").label().unwrap().to_owned();
         assert!(license.contains(info.license), "{license}");
         let build = window.find("about-build").label().unwrap().to_owned();
