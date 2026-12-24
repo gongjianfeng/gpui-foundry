@@ -49,7 +49,12 @@ pub fn run() {
         });
 }
 
-fn window_options() -> WindowOptions {
+/// Builds the options for the single application window.
+///
+/// The screenshot test opens the same window through the headless renderer so
+/// it captures the real title, size and app id rather than a copy.
+#[must_use]
+pub fn window_options() -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds {
             origin: point(px(120.), px(120.)),

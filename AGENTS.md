@@ -18,7 +18,11 @@ This is the primary guide for everyone working here, humans and coding agents.
   `theme`) do not reference their siblings. Only `crates/app/src/app.rs` wires
   them together.
 - One integration test binary per crate: `autotests = false` plus a single
-  `[[test]] name = "it"`. Put extra test files as modules under `tests/`.
+  `[[test]] name = "it"`. Put extra test files as modules under `tests/`. The
+  app adds a second binary, `tests/screens.rs`, for offscreen screenshots: it
+  starts a real headless renderer, prints a skip reason on macOS, and only
+  smoke-renders in `minimal` (non-blank assertion). With `CI` set, a missing
+  renderer fails the test instead of skipping.
 - All file writes go through `app_core::fsio` (temporary file + sync + rename)
   and its injectable faults. Domain mutations are `app_core::edit::Edit`
   values whose `apply` returns the inverse edit (used for undo/redo and for
@@ -31,10 +35,11 @@ This is the primary guide for everyone working here, humans and coding agents.
 ## Common commands
 
 ```sh
-mise install   # install rust 1.100.1, cargo-nextest, typos, taplo
-mise run app   # run the desktop window
-mise run quick # fmt --check + clippy -D warnings + nextest
-mise run check # full gate: same steps as CI (fmt, taplo, typos, clippy, nextest, build)
+mise install       # install rust 1.100.1, cargo-nextest, typos, taplo
+mise run app       # run the desktop window
+mise run quick     # fmt --check + clippy -D warnings + nextest
+mise run check     # full gate: same steps as CI (fmt, taplo, typos, clippy, nextest, build)
+mise run screens   # render notes light/dark PNG files in a Linux container (Docker, native arch)
 ```
 
 `mise run check` is the contract: if it is green locally, CI is green.
@@ -56,16 +61,21 @@ mise run check # full gate: same steps as CI (fmt, taplo, typos, clippy, nextest
 | `crates/app/src/error_page.rs` | Fallback view when `notes.json` cannot load. |
 | `crates/app/assets/` | `theme.json`, `icon.svg` served by `AppAssets`. |
 | `crates/*/tests/it.rs` | The single integration test binary per crate. |
+| `crates/app/tests/screens.rs` | Offscreen screenshot smoke (Linux container; skips on macOS); writes `target/screens/`. |
 | `docs/adr/` | Architecture decisions (start with 0001 and 0002). |
 | `docs/lessons.md` | GPUI pitfalls and workarounds. |
 | `tools/rename.sh` | One-time project rename. |
+| `tools/screens.sh` | Host entry for `mise run screens` and CI's `screens-linux` job. |
+| `tools/screens/Dockerfile` | Ubuntu 24.04 + lavapipe + pinned fonts; no Xvfb, native arch only. |
 
 ## Agent loop
 
 1. Read the relevant ADR and `docs/lessons.md` before touching GPUI code.
 2. Make the smallest change; keep modules independent; test at the public seam
    (`as it.rs` / `#[gpui_kit::test]` for UI, `tests/it.rs` for core).
-3. Iterate with `mise run quick`; run `mise run check` before handing off.
+3. Iterate with `mise run quick`; run `mise run check` before handing off. If
+   you changed the notes window and have Docker, run `mise run screens` too
+   (macOS nextest skips the `screens` target).
 4. Record surprises in `docs/lessons.md` and decisions in `docs/adr/`.
 5. For GPUI/gpui-kit API facts, install the official skill rather than
    guessing or vendoring docs: `npx skills add longbridge/gpui-kit`.
@@ -106,12 +116,16 @@ harmless in a generated project.
   --static` for a single preset. It also checks `-d preset=bogus` fails and
   that the silent default is minimal.
 - Template CI is `.github/workflows/templates.yml` (lint, test-linux,
-  test-macos, templates-matrix; push to main, pull requests and manual
-  dispatch). `.github/workflows/ci.yml` is a template file: in the template
-  repository its `preflight` job detects `cargo-generate.toml` and skips the
-  build jobs, so it never tries to build the unrendered template root.
+  test-macos, templates-matrix, screens-linux; push to main, pull requests and
+  manual dispatch). `.github/workflows/ci.yml` is a template file: in the
+  template repository its `preflight` job detects `cargo-generate.toml` and
+  skips the build jobs, so it never tries to build the unrendered template
+  root.
 - `{{project-name}}` placeholders are rendered by cargo-generate; keep the
   project name in package names, `APP_ID`, `mise.toml` tasks and the README
   title in sync with `tools/rename.sh`.
-- Template-only tooling (generation checks, renderer containers, release
-  workflows) belongs in the template repository, not in generated projects.
+- Template-only tooling (generation checks, template CI, release workflows)
+  belongs in the template repository, not in generated projects. The screenshot
+  container (`tools/screens.sh`, `tools/screens/Dockerfile`) ships in every
+  preset because generated projects use it for `mise run screens` and
+  `screens-linux`.

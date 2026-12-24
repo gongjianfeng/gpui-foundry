@@ -23,11 +23,14 @@ mise --version
     build-essential cmake pkg-config clang \
     libfontconfig-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev \
     libwayland-dev libvulkan-dev libvulkan1 vulkan-validationlayers \
-    libssl-dev libzstd-dev libasound2-dev libwebkit2gtk-4.1-dev
+    libssl-dev libzstd-dev libasound2-dev libwebkit2gtk-4.1-dev \
+    mesa-vulkan-drivers fonts-dejavu-core fonts-noto-cjk
   ```
 
   A display server is only needed to open the real window. `mise run check`
-  and the GPUI `TestPlatform` tests run without one.
+  and the GPUI `TestPlatform` tests run without one. `mesa-vulkan-drivers`
+  (lavapipe) and the fonts are what the offscreen `screens` target uses when
+  `CI` is set; Xvfb is not needed.
 - **Windows**: experimental; not covered by CI.
 
 ## 3. Install tools and run the app
@@ -51,7 +54,38 @@ mise run check    # quick + taplo fmt --check, typos, cargo build --locked
 CI runs the same commands through `jdx/mise-action`; passing `mise run check`
 locally is the same gate as a pull request.
 
-## 5. Where your data lives
+## 5. Screenshots
+
+```sh
+mise run screens            # render in the Linux container (needs Docker)
+mise run screens -- update  # approve changed baselines (standard/full)
+```
+
+`mise run screens` builds `tools/screens/Dockerfile` (Ubuntu 24.04 + Mesa
+lavapipe + pinned fonts, no Xvfb), mounts the project into a **native
+architecture** container (never `--platform` emulation), sets `CI=1`, and runs
+the `screens` test target with nextest. The test renders the notes window in
+light and dark after 8 settle frames and writes `target/screens/notes.png` and
+`target/screens/notes-dark.png`. `minimal` only smoke-renders (non-blank
+assertion); standard/full compare against approved baselines and `-- update`
+rewrites them for hand review before you commit.
+
+- **macOS**: `cargo nextest run --workspace` includes the `screens` target,
+  which prints a skip reason and passes (GPUI's Mac platform can only be created
+  on the main thread). Use `mise run screens` for real renders; it needs Docker
+  (OrbStack or Docker Desktop).
+- **Linux**: without the `CI` environment variable a missing renderer prints a
+  skip reason; with `CI` set it fails loudly instead of skipping. Install
+  `mesa-vulkan-drivers` or use the container.
+- **Failure artifacts**: CI's `screens-linux` job runs `./tools/screens.sh` and
+  uploads `target/screens/` when it fails. Locally, look in `target/screens/`;
+  outputs are owned by your user again after the container exits.
+- `target/screens/` is generated output and is not committed. Approved
+  baselines (standard/full) live under `crates/app/tests/screens/linux/` and are
+  reviewed one by one before committing. Local `mise run screens` without
+  `CI=1` never rewrites them.
+
+## 6. Where your data lives
 
 - macOS: `~/Library/Application Support/{{project-name}}/`
 - Linux: `$XDG_DATA_HOME/{{project-name}}/` or
@@ -66,7 +100,7 @@ with `APP_DATA_DIR`:
 APP_DATA_DIR=/tmp/notes-demo mise run app
 ```
 
-## 6. Generating a project (if you are not already in one)
+## 7. Generating a project (if you are not already in one)
 
 ```sh
 cargo install cargo-generate --locked        # >= 0.23.14
@@ -84,5 +118,15 @@ you can rename the project at any time with `./tools/rename.sh <new-name>`.
   above; gpui-kit links against fontconfig, xkbcommon, X11/xcb and Wayland.
 - **`notes.json` is corrupted**: the app shows an error page with a Retry
   button; fix or delete the file, then click Retry.
+- **`screens` skipped with "no headless GPU renderer"**: the `CI` variable is
+  unset and Mesa lavapipe is missing. Install `mesa-vulkan-drivers` or run
+  `mise run screens`, which uses its own container.
+- **`CI` is set but no headless GPU renderer**: the test refuses to skip
+  silently. Install `mesa-vulkan-drivers` (and the fonts) on the runner, or run
+  the container script. To reproduce this guard on any machine:
+  `CI=1 SCREENS_SIMULATE_NO_RENDERER=1 cargo nextest run -p <app> --test screens`.
+- **`mise run screens` says Docker is required**: install OrbStack or Docker
+  Desktop. The script runs a native-architecture container and never uses
+  `--platform` emulation.
 - **Slow first build**: dependencies are built without debug info and `png` /
   `fdeflate` at `opt-level = 3` (see root `Cargo.toml` profiles).

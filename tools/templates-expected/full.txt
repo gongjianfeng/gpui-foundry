@@ -31,6 +31,7 @@ crates/app/src/settings.rs
 crates/app/src/theme.rs
 crates/app/tests/common/mod.rs
 crates/app/tests/it.rs
+crates/app/tests/screens.rs
 crates/core/Cargo.toml
 crates/core/src/domain.rs
 crates/core/src/edit.rs
@@ -49,3 +50,5 @@ docs/upgrading.md
 mise.toml
 rustfmt.toml
 tools/rename.sh
+tools/screens.sh
+tools/screens/Dockerfile

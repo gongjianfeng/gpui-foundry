@@ -70,9 +70,33 @@ live there.
   create/edit/delete with persistence, reload, corrupt-file error page and
   retry, theme toggle + settings, action dispatch, bindings, and a
   `VisualTestContext` flow.
+- `crates/app/tests/screens.rs`: a separate test binary for offscreen
+  screenshots. It opens the real notes window via `gpui_kit::open_window` with
+  `app::window_options()` (focus/show off) in `HeadlessAppContext` +
+  `current_headless_renderer()` (Mesa lavapipe inside `tools/screens/`),
+  settles 8 frames, captures light and dark, asserts more than two distinct
+  colors, and writes `target/screens/<screen>.png` / `<screen>-dark.png`.
+  Seeded `notes.json` and `settings.json` drive the content and theme; assets
+  come from `AppAssets`. On macOS it prints a skip reason and passes; with `CI`
+  set and no renderer it fails instead of skipping.
 - Unit tests in each module cover its pure pieces (contrast, hex parsing,
   settings key preservation, registry uniqueness, asset lookup, model
   rollback).
+
+## Screenshots
+
+`mise run screens` runs `tools/screens.sh`: it builds
+`tools/screens/Dockerfile` (Ubuntu 24.04, GPUI build deps, `mesa-vulkan-drivers`,
+`fonts-dejavu-core`, `fonts-noto-cjk`; no Xvfb), mounts the project into a
+native-architecture container, sets `CI=1`, runs the `screens` target with
+nextest, and chowns `target/screens/` and the build cache back before exiting.
+CI's `screens-linux` job calls the same script. `minimal` only smoke-renders;
+standard/full compare against approved baselines under
+`crates/app/tests/screens/linux/`, approved by hand after
+`mise run screens -- update`. The test deliberately ignores
+`CARGO_TARGET_DIR` for its output: the container points that at
+`target/linux-<arch>` for build artifacts, while screenshots always go to
+`<repo>/target/screens/`.
 
 ## Optional CLI
 
