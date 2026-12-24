@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Template-only mise task: forwards to tools/templates-check.sh.
+# Not generated into projects (both paths are ignored in cargo-generate.toml).
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+exec "$root/tools/templates-check.sh" "$@"

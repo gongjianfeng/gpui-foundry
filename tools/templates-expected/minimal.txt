@@ -1,0 +1,50 @@
+# Exact generated file tree for `preset=minimal`.
+# One relative path per line; keep sorted (`LC_ALL=C sort`). Blank lines and
+# `#` comments are ignored. Update this list whenever the template adds or
+# removes a file, otherwise templates-check fails on purpose.
+.config/nextest.toml
+.github/workflows/ci.yml
+.gitignore
+.taplo.toml
+AGENTS.md
+CLAUDE.md
+CONTRIBUTING.md
+Cargo.lock
+Cargo.toml
+README.md
+SECURITY.md
+SETUP.md
+_typos.toml
+clippy.toml
+crates/app/Cargo.toml
+crates/app/assets/icon.svg
+crates/app/assets/theme.json
+crates/app/src/actions.rs
+crates/app/src/app.rs
+crates/app/src/assets.rs
+crates/app/src/error_page.rs
+crates/app/src/lib.rs
+crates/app/src/main.rs
+crates/app/src/notes.rs
+crates/app/src/settings.rs
+crates/app/src/theme.rs
+crates/app/tests/common/mod.rs
+crates/app/tests/it.rs
+crates/core/Cargo.toml
+crates/core/src/domain.rs
+crates/core/src/edit.rs
+crates/core/src/fsio.rs
+crates/core/src/lib.rs
+crates/core/src/notes.rs
+crates/core/src/paths.rs
+crates/core/tests/common/mod.rs
+crates/core/tests/it.rs
+docs/adr/0001-build-on-gpui-kit.md
+docs/adr/0002-headless-core-and-test-layout.md
+docs/adr/README.md
+docs/architecture.md
+docs/lessons.md
+docs/upgrading.md
+mise.toml
+rustfmt.toml
+tools/rename.sh

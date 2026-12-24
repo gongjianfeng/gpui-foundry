@@ -1,0 +1,157 @@
+name: Templates
+
+# Template-repository-only CI: the template root is not buildable (Liquid
+# tags), so every job works on projects generated from it. Generated projects
+# use .github/workflows/ci.yml instead; this file is ignored by cargo-generate.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: templates-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Shared by tools/templates-check.sh. rust-cache targets paths through the
+  # `workspaces` input below (the generated project's target is ../target).
+  TEMPLATES_CHECK_WORK_DIR: ${{ runner.temp }}/templates-check
+  CARGO_TARGET_DIR: ${{ runner.temp }}/templates-check/target
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: templates-check
+          # The template root is not a valid Cargo workspace and the generated
+          # project does not exist yet at restore time, so rust-cache cannot
+          # hash Cargo.lock. Bump the prefix when the pinned Rust, gpui-kit or
+          # Cargo.lock revisions change.
+          prefix-key: v0-rust-templates-check-1
+          add-rust-environment-hash-key: "false"
+          workspaces: |
+            ${{ runner.temp }}/templates-check/demo-minimal -> ../target
+      - name: Install cargo-generate
+        run: |
+          mise exec -- cargo install cargo-generate --locked --version 0.26.1
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Shell script syntax
+        run: |
+          bash -n tools/templates-check.sh
+          bash -n tools/rename.sh
+          bash -n mise-tasks/templates-check
+      - name: Template typos
+        run: mise exec -- typos
+      - name: Template TOML format
+        run: >-
+          mise exec -- taplo fmt --check
+          cargo-generate.toml _typos.toml clippy.toml .taplo.toml
+          .config/nextest.toml mise.toml
+      - name: Generated minimal static checks (file tree, fmt, taplo, typos)
+        run: mise run templates-check -- minimal --static
+
+  test-linux:
+    name: test-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: templates-check
+          # The template root is not a valid Cargo workspace and the generated
+          # project does not exist yet at restore time, so rust-cache cannot
+          # hash Cargo.lock. Bump the prefix when the pinned Rust, gpui-kit or
+          # Cargo.lock revisions change.
+          prefix-key: v0-rust-templates-check-1
+          add-rust-environment-hash-key: "false"
+          workspaces: |
+            ${{ runner.temp }}/templates-check/demo-minimal -> ../target
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config clang \
+            libfontconfig-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev \
+            libwayland-dev libvulkan-dev libvulkan1 vulkan-validationlayers \
+            libssl-dev libzstd-dev libasound2-dev libwebkit2gtk-4.1-dev
+      - name: Install cargo-generate
+        run: |
+          mise exec -- cargo install cargo-generate --locked --version 0.26.1
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Generated minimal project (fmt, taplo, typos, clippy, nextest, build)
+        run: mise run templates-check -- minimal
+
+  test-macos:
+    name: test-macos
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: templates-check
+          # The template root is not a valid Cargo workspace and the generated
+          # project does not exist yet at restore time, so rust-cache cannot
+          # hash Cargo.lock. Bump the prefix when the pinned Rust, gpui-kit or
+          # Cargo.lock revisions change.
+          prefix-key: v0-rust-templates-check-1
+          add-rust-environment-hash-key: "false"
+          workspaces: |
+            ${{ runner.temp }}/templates-check/demo-minimal -> ../target
+      - name: Install cargo-generate
+        run: |
+          mise exec -- cargo install cargo-generate --locked --version 0.26.1
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Generated minimal project (clippy, build, nextest, fmt, taplo, typos)
+        run: mise run templates-check -- minimal
+
+  templates-matrix:
+    name: templates-matrix (${{ matrix.preset }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [minimal, standard, full]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: templates-check
+          # The template root is not a valid Cargo workspace and the generated
+          # project does not exist yet at restore time, so rust-cache cannot
+          # hash Cargo.lock. Bump the prefix when the pinned Rust, gpui-kit or
+          # Cargo.lock revisions change.
+          prefix-key: v0-rust-templates-check-1
+          add-rust-environment-hash-key: "false"
+          workspaces: |
+            ${{ runner.temp }}/templates-check/demo-${{ matrix.preset }} -> ../target
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config clang \
+            libfontconfig-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev \
+            libwayland-dev libvulkan-dev libvulkan1 vulkan-validationlayers \
+            libssl-dev libzstd-dev libasound2-dev libwebkit2gtk-4.1-dev
+      - name: Install cargo-generate
+        run: |
+          mise exec -- cargo install cargo-generate --locked --version 0.26.1
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Generated preset ${{ matrix.preset }} (file tree + full gate)
+        run: mise run templates-check -- "${{ matrix.preset }}"
