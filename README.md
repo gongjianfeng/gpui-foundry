@@ -4,6 +4,12 @@ A small desktop notes app built with [gpui-kit](https://gpui-kit.com) 1.1.0 and
 stable Rust 1.100.1. It is generated from the gpui-foundry template
 (`cargo generate --git <template-repo> -n my-app -d preset=minimal|standard|full`).
 
+The supported way to use the template is `cargo generate --git <template-repo>`.
+GitHub's **Use this template** button copies the raw files, including leftover
+Liquid conditional tags and project-name placeholders, so that copy is not
+buildable as-is; render it with `cargo generate --path <clone>` or replace the
+placeholders and conditional blocks by hand.
+
 Minimal is a runnable skeleton, not a demo gallery: one window, light/dark
 theme, a global action registry, persisted settings, an error page, and a
 notes-like business layer (local JSON list with create/edit/delete) built on
@@ -28,7 +34,9 @@ a Unix socket and an `app://` URL scheme (`app://note/<id>`,
 `app://new?title=..&body=..`). It also ships the standard
 quality toolchain: `cargo machete`, `cargo deny check` (`deny.toml`),
 `gitleaks` (`.gitleaks.toml`), `lefthook` Git hooks and local `sccache`
-(`.cargo/config.toml`). `mise run check` runs all of them.
+(`mise.toml` `[env]` sets `RUSTC_WRAPPER = "sccache"` for `mise run` and
+`mise exec`, while the dist-generated release workflow builds without it).
+`mise run check` runs all of them.
 {% endif %}
 {% if preset == "full" %}
 This project was generated with the **full** preset. On top of standard it
@@ -73,7 +81,7 @@ before sending changes.
 | --- | --- |
 | `mise run app` | Run the desktop application. |
 | `mise run quick` | Fast gate: `cargo fmt --check`, clippy `-D warnings`, nextest. |
-| `mise run check` | Full gate, identical to CI: fmt, taplo, typos, clippy, nextest, build{% if preset != "minimal" %}, plus `cargo machete`, `cargo deny check`, `gitleaks` and `lefthook validate`{% endif %}. |
+| `mise run check` | Full gate, identical to CI: fmt, taplo, typos, clippy, nextest, build{% if preset != "minimal" %}, plus `cargo machete`, `cargo deny check`, `gitleaks` and `lefthook validate`{% endif %}{% if preset == "full" %}, plus `dist generate --check`{% endif %}. |
 | `mise run screens` | Render light/dark PNG files offscreen in a Linux container (needs Docker, native arch); standard/full compare approved baselines, `mise run screens -- update` approves. |
 | `mise run shot` | Deterministic PNG previews through `gpui_kit::driver` in `target/shots/` (local preview only; never a baseline; skips in CI or without a desktop session). |
 | `mise run perf` | Startup / key / click / screenshot latency baseline in `target/perf/baseline.txt` (local only; skips in CI or without a desktop session). |
@@ -129,7 +137,7 @@ crates/
 {% if preset != "minimal" %}
           # + palette, keybindings, history (undo/redo), i18n, about (About + update checks),
           #   deep_link (app:// parsing) and instance (single-instance glue + inbox)
-deny.toml / .gitleaks.toml / lefthook.yml / .cargo/config.toml   # standard toolchain
+deny.toml / .gitleaks.toml / lefthook.yml   # standard toolchain
 {% endif %}
 docs/     # ADRs, architecture, features, GPUI lessons, upgrade guide
 tools/    # rename.sh; shot.sh + perf.sh + driver-common.sh (driver previews/perf);
@@ -148,7 +156,10 @@ persistence, undo/redo against core edits, language switching, the About page
 and default-off update checks, `app://` link handling, start-up and forwarded
 links reaching the running window through the Unix socket, unknown-key
 preservation and the WCAG AA theme. `crates/core/tests/single_instance.rs`
-covers the socket protocol itself{% endif %}.
+covers the socket protocol itself{% endif %}{% if preset == "full" %}. The
+`full` preset adds a `full` module to `tests/it.rs` that checks the injected
+build commit, the version display and that the release configuration files are
+present{% endif %}.
 
 The `screens` target renders light and dark PNGs through `HeadlessAppContext` +
 `current_headless_renderer()` (Mesa lavapipe in the container), asserts the
@@ -266,4 +277,5 @@ CLI that shares `core`, run `cargo new crates/cli`, depend on
 
 ## License
 
-MIT OR Apache-2.0.
+MIT OR Apache-2.0 — see [LICENSE-MIT](LICENSE-MIT) and
+[LICENSE-APACHE](LICENSE-APACHE).

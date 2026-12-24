@@ -16,6 +16,10 @@ toolchain. Read this before bumping versions.
   soon as the release lands.
 - Rust is pinned in `mise.toml` (`rust = "1.100.1"`), which is also what CI
   uses through `jdx/mise-action`. Bump it there only, and update this file.
+  The full preset's `dist-workspace.toml` repeats the version as
+  `rust-toolchain-version` because the cargo-dist release workflow builds with
+  rustup instead of mise; that value is derived, and the template self-check
+  fails when it drifts from `mise.toml`.
 
 ## Upgrading gpui-kit
 
@@ -25,7 +29,8 @@ toolchain. Read this before bumping versions.
    `cargo update -p gpui-kit` (and any of its family crates the lock still
    resolves to older versions).
 3. If the new release needs a newer stable Rust, bump `rust` in `mise.toml`
-   first and run `mise install`.
+   first and run `mise install` (in the full preset also update
+   `rust-toolchain-version` in `dist-workspace.toml`, which must match it).
 4. Run `mise run check`. Fix compile errors in the thin glue first
    (`crates/app/src/app.rs`, `actions.rs`, `theme.rs`); keep `crates/core`
    untouched unless a domain API changed.
@@ -72,7 +77,9 @@ Monday routine for the PR:
    changes, new minimum Rust version, changed features).
 2. If the minimum Rust version moved, bump `rust` in `mise.toml` in the same
    branch and run `mise install` (CI reads the same table through
-   `jdx/mise-action`).
+   `jdx/mise-action`; in the full preset update `dist-workspace.toml`'s
+   `rust-toolchain-version` to match, re-run `dist generate`, and let
+   templates-check confirm the two agree).
 3. Run `mise run check` locally; fix compile breaks in the thin glue first
    (`crates/app/src/app.rs`, `actions.rs`, `theme.rs`), keeping `crates/core`
    untouched unless a domain API changed. `Cargo.lock` must be updated in the

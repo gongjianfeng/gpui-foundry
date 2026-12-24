@@ -63,7 +63,8 @@ Windows is **experimental** and not covered by CI.
 - One runnable notes window with create, edit, delete and persistence on every
   change (atomic writes, rollback when a save fails).
 - Light and dark palettes loaded from `assets/theme.json`, meeting WCAG AA
-  contrast, following the system appearance unless overridden.
+  contrast. The theme preference cycles System → Light → Dark; `System` follows
+  the OS appearance at start-up and when the OS appearance changes at runtime.
 - Global action registry driving bindings, menus, tooltips and buttons.
 - Error page with Retry when `notes.json` is corrupt.
 - Settings persistence that keeps unknown keys from newer versions.
@@ -89,7 +90,7 @@ Windows is **experimental** and not covered by CI.
 | --- | --- |
 | `mise run app` | Run the desktop window. |
 | `mise run quick` | Fast gate: `cargo fmt --check`, clippy `-D warnings`, nextest. |
-| `mise run check` | Full gate, identical to CI: fmt, taplo, typos, clippy, nextest, build{% if preset != "minimal" %}, plus cargo machete, cargo deny check, gitleaks and lefthook validate{% endif %}. |
+| `mise run check` | Full gate, identical to CI: fmt, taplo, typos, clippy, nextest, build{% if preset != "minimal" %}, plus cargo machete, cargo deny check, gitleaks and lefthook validate{% endif %}{% if preset == "full" %}, plus `dist generate --check`{% endif %}. |
 | `mise run screens` | Offscreen screenshots in a Linux container (Docker, native arch); standard/full compare approved baselines, `mise run screens -- update` approves. |
 | `mise run shot` | Deterministic PNG previews through `gpui_kit::driver` into `target/shots/` (local preview only; not a pixel baseline; skips in CI or without a desktop session). |
 | `mise run perf` | Startup / key / click / screenshot latency baseline into `target/perf/baseline.txt` (local only; skips in CI or without a desktop session). |
