@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config clang \
+            libfontconfig-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev \
+            libwayland-dev libvulkan-dev libvulkan1 vulkan-validationlayers \
+            libssl-dev libzstd-dev libasound2-dev libwebkit2gtk-4.1-dev
+      - name: Format
+        run: |
+          mise exec -- cargo fmt --all -- --check
+          mise exec -- taplo fmt --check
+          mise exec -- typos
+      - name: Clippy
+        run: mise exec -- cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+  test-linux:
+    name: test-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config clang \
+            libfontconfig-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev \
+            libwayland-dev libvulkan-dev libvulkan1 vulkan-validationlayers \
+            libssl-dev libzstd-dev libasound2-dev libwebkit2gtk-4.1-dev
+      - name: Test
+        run: mise exec -- cargo nextest run --workspace --locked
+      - name: Build
+        run: mise exec -- cargo build --workspace --locked
+
+  test-macos:
+    name: test-macos
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+      - name: Clippy
+        run: mise exec -- cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: Build
+        run: mise exec -- cargo build --workspace --locked
+      - name: Test
+        run: mise exec -- cargo nextest run --workspace --locked

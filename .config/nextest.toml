@@ -1,0 +1,7 @@
+[profile.default]
+fail-fast = false
+
+# Reserved for the pre-push hook (standard+): same suite, shorter timeout
+# policy. Keeping the profile name here makes the hook stable across presets.
+[profile.prepush]
+slow-timeout = { period = "120s", terminate-after = 2 }
