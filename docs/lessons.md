@@ -70,7 +70,7 @@ assets when an asset is actually read.
 ## Test harness notes
 
 - `#[gpui_kit::test]` runs on `TestPlatform`; it needs no display server or
-  GPU and works on macOS and Linux CI. It does **not** render pixels.
+  GPU and works on macOS, Linux and Windows CI. It does **not** render pixels.
 - Prefer `window.click("id", cx)` and `window.input("text", cx)` from
   `gpui_kit::test::TestWindowExt`; give testable elements stable `.id(...)`
   and `.test_support()`.
@@ -94,6 +94,10 @@ assets when an asset is actually read.
   `--test-threads=1` does not help because ordinary tests still run on a
   worker thread. The `screens` target therefore prints a skip reason and passes
   on macOS; real renders happen in the Linux container (`mise run screens`).
+  Windows has no headless renderer at all: gpui 0.3's
+  `current_headless_renderer()` returns `Ok(None)` and the test platform is a
+  `NoopTextSystem`, so `tests/screens.rs` skips there too and Windows CI
+  excludes the binary.
 - **No Xvfb or display server.** `HeadlessAppContext` +
   `current_headless_renderer()` draws to an offscreen texture. On Linux the
   renderer is Mesa lavapipe (`mesa-vulkan-drivers`); without it the probe
@@ -248,6 +252,58 @@ blocking in `accept()`, so dropping `ServerHandle` joins promptly even if the
 socket file was removed from underneath it. `ServerHandle` must stay alive for
 the whole app run; in standard/full the delivery task owns it.
 {% endif %}
+
+## Windows
+
+- **CRLF breaks the gates; `.gitattributes` is required.** Without
+  `.gitattributes` (`* text=auto eol=lf`, `*.sh text eol=lf`, `*.png binary`)
+  a Windows checkout and every generated project come out CRLF; `cargo fmt
+  --check` then reports "Incorrect newline style" and `taplo fmt --check` fails
+  every TOML file. The file ships in all three presets and the expected trees
+  list it; keep the index at LF (`git add --renormalize .` should show no
+  diff).
+- **Windows has no headless renderer.** gpui 0.3 returns `Ok(None)` from
+  `current_headless_renderer()` and the test platform is a `NoopTextSystem`,
+  so `tests/screens.rs` skips on `target_os = "windows"` via
+  `platform_skip_reason()`, the Windows CI job excludes the binary with
+  `-E 'not binary(screens)'`, and `mise run screens` prints a skip reason and
+  exits 0. Never compare or approve screenshot baselines on Windows; the Linux
+  container owns them.
+- **Named pipes are not files (standard/full).** The Windows single-instance
+  endpoint is `\\.\pipe\<app-id>-<16hex>`: never call `Path::exists()` on it
+  (it opens the pipe), there is no stale file to delete, and the name is
+  released when the listener handle drops. A non-blocking read of an empty pipe
+  returns `Ok(0)` (not `WouldBlock`), and the default duplex buffer is 512
+  bytes, so a bidirectional non-blocking exchange does not make progress: the
+  server reads non-blocking until a 2 s deadline and switches to a blocking
+  write for its small response; the client connects with
+  `connect_by_path_with_wait_mode(..., ConnectWaitMode::Timeout(2s))` (the
+  generic `local_socket` connect ignores the wait mode and blocks), writes its
+  request blocking, then polls the response non-blocking. Pipe names live in a
+  machine-wide, case-insensitive namespace, so the default name is derived per
+  user from a hash of the data directory and the listener carries a restrictive
+  SDDL DACL (`D:P(A;;GA;;;CO)(A;;GA;;;SY)(A;;GA;;;\x42\x41)`: current user,
+  LocalSystem and built-in administrators) and rejects remote clients. A
+  cross-user refused connection degrades to a warning plus a
+  standalone primary window; cross-user access itself is not exercised in CI.
+- **mise on Windows.** Inline tasks (`app`, `check`, `quick`) run through
+  `cmd /c`; nextest filters must use double quotes
+  (`-E "not binary(screens)"`) because cmd does not treat single quotes as
+  quoting. Bash tasks (`screens`, `shot`, `perf`, and the hooks) need
+  task-level `shell = "bash -c"` and Git for Windows (Git Bash); mise skips the
+  WSL `bash.exe` unless `MISE_BASH_PATH` points elsewhere. `mise install`
+  installs Rust without `rustfmt`/`clippy`: run
+  `rustup component add rustfmt clippy` once. In GitHub Actions, append
+  `cygpath -w "$HOME/.cargo/bin"` to `GITHUB_PATH` (Git Bash's `$HOME` is a
+  POSIX path Windows tools cannot resolve) and clear `RUSTC_WRAPPER` when
+  installing cargo-generate (`env -u RUSTC_WRAPPER`).
+- **Platform tests are split by `cfg` (standard/full).** Protocol unit tests
+  stay shared; Unix-specific tests (`SUN_LEN` short `/tmp` paths, stale socket
+  file removal, `Path::exists()` assertions) are `#[cfg(unix)]` and Windows tests
+  (unique pipe names, pipe-name release on drop, invalid pipe paths) are
+  `#[cfg(windows)]` beside them in the same test binary. App test helpers pick
+  the endpoint per platform and provide an invalid endpoint for the
+  degradation case.
 
 ## Following OS appearance changes at runtime
 

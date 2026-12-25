@@ -12,22 +12,28 @@ it lists the house rules, module conventions and common commands.
    - core behavior in `crates/core/tests/it.rs` (plus module unit tests),
    - UI behavior in `crates/app/tests/it.rs` with `#[gpui_kit::test]`,
    - offscreen screenshots in `crates/app/tests/screens.rs`; run them with
-     `mise run screens` (needs Docker; they skip on macOS nextest){% if preset != "minimal" %},
+     `mise run screens` (needs Docker; they skip on macOS and Windows
+     nextest){% if preset != "minimal" %},
    - command palette, keybindings persistence, undo/redo, language switching,
      About/update checks, `app://` link handling and single-instance hand-off,
      unknown-key preservation and theme contrast in
      `crates/app/tests/standard.rs`,
-   - the Unix socket protocol in `crates/core/tests/single_instance.rs`{% endif %}.
+   - the single-instance protocol (Unix socket / Windows named pipe) in
+     `crates/core/tests/single_instance.rs`{% endif %}.
 4. Run `mise run quick` while iterating and `mise run check` before pushing.
    For a quick look at the real window, run `mise run shot` (deterministic
    previews in `target/shots/`, rendered with a seeded temporary data
    directory); measure startup and action latency with `mise run perf`
    (`target/perf/baseline.txt`). Both skip in CI and never replace `mise run
    screens` approval. Use `APP_DRY_RUN=1` to exercise mutating actions without
-   writing files, or `APP_THEME=dark` to preview the dark palette. CI
+   writing files, or `APP_THEME=dark` to preview the dark palette. On Windows,
+   `mise run screens`, `mise run shot` and `mise run perf` print a skip reason
+   and exit 0; `mise run quick` / `check` run normally. CI
    (`.github/workflows/ci.yml`) runs the same checks on push to `main`, on
    pull requests and on manual dispatch; its `screens-linux` job runs
-   `./tools/screens.sh`, the same script as `mise run screens`.
+   `./tools/screens.sh`, the same script as `mise run screens`, and its
+   `test-windows` job runs clippy, build and nextest (excluding `screens`) on
+   `windows-2025`.
 5. Use [Conventional Commits](https://www.conventionalcommits.org/) messages
    (`feat:`, `fix:`, `docs:`, `chore:`, ...).
 

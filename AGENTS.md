@@ -20,8 +20,10 @@ This is the primary guide for everyone working here, humans and coding agents.
 - One integration test binary per crate: `autotests = false` plus a single
   `[[test]] name = "it"`. Put extra test files as modules under `tests/`. The
   app adds a second binary, `tests/screens.rs`, for offscreen screenshots: it
-  starts a real headless renderer, prints a skip reason on macOS, and only
-  smoke-renders in `minimal` (non-blank assertion). standard/full render
+  starts a real headless renderer on Linux, prints a skip reason on macOS and
+  Windows, and only smoke-renders in `minimal` (non-blank assertion).
+  `mise run check`/`quick` exclude the `screens` binary on every platform, and
+  the Windows CI job excludes it too. standard/full render
   `notes`, `palette` and `settings` and, when `CI` is set, compare them against
   the approved PNGs in `crates/app/tests/screens/linux/`; a changed screen
   fails with `target/screens/<name>.diff.png`, and
@@ -55,24 +57,35 @@ This is the primary guide for everyone working here, humans and coding agents.
   stored under `update_checks`, off by default; tests inject an
   `UpdateFetcher`), `deep_link.rs` (`app://` URL parsing) and `instance.rs`
   (single-instance start-up glue plus the inbox that carries forwarded
-  launches to the window). Core gains `single_instance.rs` (Unix-domain-socket
-  hand-off). Overrides are applied to the keymap through
+  launches to the window). Core gains `single_instance.rs` (single-instance
+  hand-off: Unix socket on macOS/Linux, named pipe on Windows). Overrides are
+  applied to the keymap through
   `actions::apply_overrides`. `mise run check` also runs `cargo machete`,
   `cargo deny check`, `gitleaks` and `lefthook validate`; install the Git
   hooks once with `mise exec -- lefthook install`. Local and CI cargo runs use
   `sccache` through `mise.toml`'s `[env]` (`RUSTC_WRAPPER = "sccache"`); the
   dist-generated release workflow does not go through mise and builds without
   the wrapper.
-- Standard/full single instance: the first launch binds the Unix socket at
-  `AppPaths::instance_socket` (`$XDG_RUNTIME_DIR/<id>.sock` when set, otherwise
-  `<data_dir>/instance.sock`; `APP_INSTANCE_SOCKET` overrides it). A second
-  launch forwards its arguments to the primary and exits without a window.
-  The primary applies `app://` URLs (`app://note/<id>`,
+- Standard/full single instance: the first launch binds the endpoint from
+  `AppPaths::instance_socket` and becomes the primary; a second launch
+  forwards its arguments and exits with code 0 before opening a window. The
+  primary applies `app://` URLs (`app://note/<id>`,
   `app://new?title=..&body=..`) from its own arguments and from forwarded
   launches to the running window; unknown `app://` URLs and missing note ids
   set a status message. Registering `app://` with the OS is out of scope.
-  Windows is experimental: hand-off is Unix-only
-  (`InstanceError::UnsupportedPlatform`), so each launch opens its own window.
+  Both backends share the JSON-line protocol, the 64 KiB request cap, the 2 s
+  timeout, stale-instance reclaim and concurrent election, and the listener
+  survives malformed requests. On macOS/Linux the endpoint is a Unix socket at
+  `$XDG_RUNTIME_DIR/<id>.sock` when set, otherwise
+  `<data_dir>/instance.sock` (`APP_INSTANCE_SOCKET` overrides it); the socket
+  file is removed on drop. On Windows it is a named pipe
+  `\\.\pipe\<app-id>-<16hex>` derived from a hash of the data directory;
+  `APP_INSTANCE_SOCKET` must be a full `\\.\pipe\<name>` path and
+  `XDG_RUNTIME_DIR` is ignored. The pipe has no socket file, is per user (not
+  per session), and a cross-user refused connection prints a warning and
+  starts a standalone primary window instead of failing (cross-user DACL is a
+  known limitation not exercised in CI). `InstanceError::UnsupportedPlatform`
+  is only for platforms that are neither Unix nor Windows.
 - `settings.json` keeps unknown keys: `Settings` edits a JSON object and
   writes it back whole, so keys written by newer versions survive. The
   language and update-check preferences are stored the same way.
@@ -104,9 +117,13 @@ tools/bundle/macos-release.sh --version <v>  # build dist/macos/<app>.app + zip
 
 `mise run check` is the contract: if it is green locally, CI is green.
 `mise run shot` and `mise run perf` skip with exit 0 when `CI` is set or no
-desktop session exists (`DRIVER_HEADLESS=1` forces that path). Driver previews
-render on the host (Metal on macOS) and never replace `mise run screens`
-approval; see [docs/features.md](docs/features.md) for the hook table.
+desktop session exists (`DRIVER_HEADLESS=1` forces that path); on Windows they
+also skip with exit 0 (`unsupported platform ... for gpui_kit::driver
+previews`), and `mise run screens` prints a skip reason and exits 0 there.
+On Windows inline tasks run through `cmd /c`; the bash tasks and hooks need
+Git for Windows (Git Bash). Driver previews render on the host (Metal on
+macOS) and never replace `mise run screens` approval; see
+[docs/features.md](docs/features.md) for the hook table.
 
 ## Directory conventions
 
@@ -118,7 +135,7 @@ approval; see [docs/features.md](docs/features.md) for the hook table.
 | `crates/core/src/paths.rs` | Per-user data directory and file names. |
 | `crates/core/src/notes.rs` | `NotesStore`: load/save JSON and apply edits with rollback. |
 {% if preset != "minimal" %}
-| `crates/core/src/single_instance.rs` | Unix-socket single-instance protocol: primary binds, later launches forward arguments. |
+| `crates/core/src/single_instance.rs` | Single-instance hand-off protocol shared by the Unix-socket and Windows named-pipe backends: primary binds, later launches forward arguments. |
 {% endif %}
 | `crates/app/src/actions.rs` | Global action registry, bindings and menus. |
 | `crates/app/src/app.rs` | Root view, window setup, action handlers, module glue. |
@@ -146,7 +163,7 @@ approval; see [docs/features.md](docs/features.md) for the hook table.
 | `dist-workspace.toml` | cargo-dist config; source of truth for the generated `.github/workflows/release.yml`. |
 | `release-please-config.json` / `.release-please-manifest.json` / `version.txt` | release-please manifest config and version tracking. |
 | `.github/workflows/release-please.yml` | Release PRs, draft release + tag, `gh workflow run` dispatch of the release workflows. |
-| `.github/workflows/release.yml` | cargo-dist generated workflow: Linux archives, sha256, SBOM, auditable, attestations. |
+| `.github/workflows/release.yml` | cargo-dist generated workflow: Linux archives, Windows x64 zip, sha256, SBOM, auditable, attestations. |
 | `.github/workflows/macos-app.yml` | macOS `.app` zip on `macos-15`; separate because cargo-dist cannot bundle `.app`. |
 | `tools/bundle/macos-release.sh` | Builds the `.app` bundle (`Info.plist`, binary) and its zip + sha256. |
 {% endif %}
@@ -181,8 +198,9 @@ approval; see [docs/features.md](docs/features.md) for the hook table.
    measure startup and action latency run `mise run perf`
    (`target/perf/baseline.txt`). Drive mutating actions with `APP_DRY_RUN=1` so
    nothing is written, and preview the dark palette with `APP_THEME=dark`. If
-   you changed the UI and have Docker, run `mise run screens` too (macOS
-   nextest skips the `screens` target). On a standard/full failure, look at the
+   you changed the UI and have Docker, run `mise run screens` too (macOS and
+   Windows nextest skip the `screens` target; `mise run shot`/`perf` also skip
+   on Windows). On a standard/full failure, look at the
    red `target/screens/<name>.diff.png`, approve with `mise run screens --
    update`, open every changed PNG under `crates/app/tests/screens/linux/`, and
    commit; without Docker use the manual **Screens update** workflow and its
@@ -214,7 +232,13 @@ harmless in a generated project.
   arrays — no globs, and a typo fails silently, so the template self-check
   asserts the generated file tree for each preset. The expected trees live in
   `tools/templates-expected/<preset>.txt`; update them together with
-  `cargo-generate.toml` when files move between presets.
+  `cargo-generate.toml` when files move between presets (currently 59, 81 and
+  90 files for minimal, standard and full).
+- `.gitattributes` ships in every preset (`* text=auto eol=lf`, `*.sh text
+  eol=lf`, `*.png binary`) and contains no Liquid. It keeps the repository,
+  generated projects and Windows checkouts at LF so `cargo fmt --check` and
+  `taplo fmt --check` pass on Windows; without it Windows CI fails on CRLF.
+  The expected trees include it.
 - Single-file preset differences use Liquid content conditionals (an `if`
   block checking `preset`) in `Cargo.toml` and `mise.toml`. Never branch file
   names on Liquid. In `mise.toml` the tag lines are prefixed with `#` so the
@@ -263,6 +287,11 @@ harmless in a generated project.
   the `dist`/`cargo-about` tools, that minimal/standard `mise.toml` exclude
   them, and that `dist-workspace.toml`'s `rust-toolchain-version` equals
   `mise.toml`'s `rust` pin (that value is derived, not a second source).
+  `dist-workspace.toml` targets Linux x86_64/aarch64 and
+  `x86_64-pc-windows-msvc` (`windows-2025` runner, zip); the generated
+  `release.yml` does not change when a target is added because the matrix is
+  computed from `dist plan` at run time, and templates-check asserts the
+  Windows target is present.
 {% endif %}
 - Shell scripts that need per-preset Liquid use hash-prefixed Liquid
   conditional comments (the same trick as `mise.toml`), so `bash -n` passes on
@@ -293,13 +322,24 @@ harmless in a generated project.
   project. Running all three presets in one invocation (`-- --static` or the
   full gate) also asserts the generated-tree chain minimal ⊂ standard ⊂ full;
   the template lint job uses `mise run templates-check -- --static` so the
-  chain assertion runs in CI.
+  chain assertion runs in CI. A full three-preset run reports
+  `summary: ok=80 FAIL=0`. The self-check probes `python3` and falls back to
+  `python` for the renovate JSON check (Windows often has only `python.exe`).
 - Template CI is `.github/workflows/templates.yml` (lint, test-linux,
-  test-macos, templates-matrix, screens-linux; push to main, pull requests and
-  manual dispatch). `.github/workflows/ci.yml` is a template file: in the
-  template repository its `preflight` job detects `cargo-generate.toml` and
-  skips the build jobs, so it never tries to build the unrendered template
-  root.
+  test-macos, test-windows, templates-matrix, screens-linux; push to main,
+  pull requests and manual dispatch). The Windows job runs on `windows-2025`
+  with a job-level `bash` shell and runs the full three-preset `mise run
+  templates-check`: it installs `rustfmt`/`clippy` with `rustup component
+  add` (mise's Windows Rust lacks them), installs cargo-generate with
+  `RUSTC_WRAPPER` cleared (`env -u RUSTC_WRAPPER`) and appends
+  `cygpath -w "$HOME/.cargo/bin"` to `GITHUB_PATH`, and needs no apt
+  packages, chocolatey or `GPUI_FXC_PATH`. All jobs share the rust-cache
+  `prefix-key` `v0-rust-templates-check-2`; bump it when the pinned Rust,
+  gpui-kit or `Cargo.lock` changes. `.github/workflows/ci.yml` is a template
+  file: in the template repository its `preflight` job detects
+  `cargo-generate.toml` and skips the build jobs, so it never tries to build
+  the unrendered template root. Generated projects also get a `test-windows`
+  CI job (clippy, build, nextest excluding `screens`) on `windows-2025`.
 - `{{project-name}}` placeholders are rendered by cargo-generate; keep the
   project name in package names, `APP_ID`, `mise.toml` tasks and the README
   title in sync with `tools/rename.sh`.
