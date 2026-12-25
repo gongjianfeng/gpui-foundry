@@ -48,6 +48,7 @@ crates/core/tests/it.rs
 docs/adr/0001-build-on-gpui-kit.md
 docs/adr/0002-headless-core-and-test-layout.md
 docs/adr/0003-agent-loop.md
+docs/adr/0004-windows-support.md
 docs/adr/README.md
 docs/architecture.md
 docs/features.md
