@@ -31,7 +31,20 @@ mise --version
   and the GPUI `TestPlatform` tests run without one. `mesa-vulkan-drivers`
   (lavapipe) and the fonts are what the offscreen `screens` target uses when
   `CI` is set; Xvfb is not needed.
-- **Windows**: experimental; not covered by CI.
+- **Windows 10/11 x64** (`x86_64-pc-windows-msvc`; ARM64 is not supported):
+  - Visual Studio Build Tools (or Visual Studio) with the **Desktop
+    development with C++** workload and a Windows SDK. The SDK ships `rc.exe`
+    and `fxc.exe`, which gpui-kit finds automatically; set `GPUI_FXC_PATH`
+    only for a non-default SDK location.
+  - [Git for Windows](https://gitforwindows.org/) (Git Bash). `mise run
+    screens`/`shot`/`perf`, `tools/rename.sh`, `tools/check-commit-msg.sh`
+    and the lefthook hooks run through bash; mise prefers the standard Git
+    install and skips the WSL `bash.exe` (`MISE_BASH_PATH` overrides it).
+  - mise (below) or rustup with Rust 1.100.1. The toolchain installed by mise
+    lacks `rustfmt` and `clippy`; run `rustup component add rustfmt clippy`
+    once after `mise install`.
+  - PowerShell is not needed: inline tasks run through `cmd /c` and bash
+    tasks/hooks through Git Bash. WSL is not required and is not a CI target.
 
 ## 3. Install tools and run the app
 
@@ -48,6 +61,10 @@ mise run app      # build and open the window
 The first build compiles gpui-kit and its dependencies and takes a few
 minutes; later builds are incremental.
 
+On Windows the `mise install` toolchain lacks `rustfmt` and `clippy`; run
+`rustup component add rustfmt clippy` once after it. If you use rustup instead
+of mise, install Rust 1.100.1 and the same two components.
+
 ## 4. Run the gates
 
 ```sh
@@ -58,7 +75,9 @@ mise run check    # quick + taplo fmt --check, typos, cargo build --locked{% if 
 ```
 
 CI runs the same commands through `jdx/mise-action`; passing `mise run check`
-locally is the same gate as a pull request.
+locally is the same gate as a pull request. On Windows the inline tasks run
+through `cmd /c` (no WSL or bash needed), and `nextest` uses
+`-E "not binary(screens)"` on all three platforms, so the counts match.
 {% if preset != "minimal" %}
 The standard toolchain adds `deny.toml` (cargo-deny: permissive licenses,
 yanked crates and non-crates.io sources denied), `.gitleaks.toml` (default
@@ -121,6 +140,10 @@ after 8 settle frames, checked for size and non-blank colors, and written to
 - **Linux**: without the `CI` environment variable a missing renderer prints a
   skip reason; with `CI` set it fails loudly instead of skipping. Install
   `mesa-vulkan-drivers` or use the container.
+- **Windows**: `mise run screens` prints
+  `screens: skipped: unsupported platform ...` and exits 0; baselines are
+  rendered and compared only in the Linux container (gpui 0.3 has no headless
+  renderer on Windows).
 - **Failure artifacts**: CI's `screens-linux` job runs `./tools/screens.sh` and
   uploads `target/screens/` when it fails. Locally, look in `target/screens/`;
   outputs are owned by your user again after the container exits.
@@ -153,7 +176,9 @@ mise run perf                      # startup / key / click latency -> target/per
 - **Skips instead of failing.** When `CI` is set, or no desktop session is
   available (macOS `launchctl print gui/<uid>` fails, Linux has neither
   `DISPLAY` nor `WAYLAND_DISPLAY`), both commands print a skip reason and exit
-  0. `DRIVER_HEADLESS=1 mise run shot` forces that path. They never run in CI.
+  0. On Windows they print `unsupported platform MINGW64_NT-... for
+  gpui_kit::driver previews` and exit 0. `DRIVER_HEADLESS=1 mise run shot`
+  forces that path. They never run in CI.
 - **Environment hooks** (all presets unless noted):
 
   | Variable | Effect |
@@ -161,7 +186,7 @@ mise run perf                      # startup / key / click latency -> target/per
   | `APP_DATA_DIR` | Data directory override (`notes.json`, `settings.json`{% if preset != "minimal" %}, `prefs.json`{% endif %}). |
   | `APP_THEME` | `light`, `dark` or `system`: overrides the theme for the first frame without rewriting `settings.json`; unknown values are ignored. |
   | `APP_DRY_RUN` | Truthy (`1`, `true`, `yes`, `on`): writes no files; mutating actions still update the window in memory and log `[dry-run] <Action>` to stderr (stdout stays clean for driver replies). |
-  {% if preset != "minimal" %}| `APP_INSTANCE_SOCKET` | Single-instance Unix socket path override. |
+  {% if preset != "minimal" %}| `APP_INSTANCE_SOCKET` | Single-instance endpoint override: Unix socket path on macOS/Linux, full `\\.\pipe\<name>` pipe path on Windows. |
   {% endif %}| `DRIVER_HEADLESS` | `1` forces `shot`/`perf` to take the no-desktop skip path. |
 
   Example: `APP_DATA_DIR=/tmp/demo APP_THEME=dark APP_DRY_RUN=1 mise run app`
@@ -173,7 +198,9 @@ mise run perf                      # startup / key / click latency -> target/per
 - macOS: `~/Library/Application Support/{{project-name}}/`
 - Linux: `$XDG_DATA_HOME/{{project-name}}/` or
   `~/.local/share/{{project-name}}/`
-- Windows: `%APPDATA%\{{project-name}}\`
+- Windows: `%APPDATA%\{{project-name}}\` (falling back to
+  `USERPROFILE\AppData\Roaming\<app-id>`, then
+  `HOME\AppData\Roaming\<app-id>`, then plain `<app-id>`)
 
 Files: `notes.json` (the notes document) and `settings.json` (theme
 preference{% if preset != "minimal" %}, the interface language and update-check preference{% endif %}, plus any
@@ -185,11 +212,18 @@ keys){% endif %}. Override the directory with `APP_DATA_DIR`:
 APP_DATA_DIR=/tmp/notes-demo mise run app
 ```
 {% if preset != "minimal" %}
-Standard/full also keep a single-instance Unix socket at
-`$XDG_RUNTIME_DIR/{{project-name}}.sock` when `XDG_RUNTIME_DIR` is set, or at
-`<data_dir>/instance.sock` otherwise; `APP_INSTANCE_SOCKET` overrides the full
-path. The socket is Unix-only (Windows is experimental and does not implement
-hand-off). See [README.md](README.md) for the `app://` URL routes.
+Standard/full also keep a single-instance endpoint. On macOS/Linux it is a
+Unix domain socket at `$XDG_RUNTIME_DIR/{{project-name}}.sock` when
+`XDG_RUNTIME_DIR` is set, or at `<data_dir>/instance.sock` otherwise. On
+Windows it is a per-user named pipe `\\.\pipe\<app-id>-<16hex>`
+derived from a hash of the data directory: there is no socket file, the pipe
+is per user (not per session), and `XDG_RUNTIME_DIR` is ignored.
+`APP_INSTANCE_SOCKET` overrides the full endpoint path (on Windows it must be a
+complete `\\.\pipe\<name>` path). If another user owns the pipe, the
+connection is refused: the app prints a warning and starts as a standalone
+primary instead of failing. Cross-user access control is a known limitation
+not exercised by CI (the runner has one user). See [README.md](README.md) for
+the `app://` URL routes.
 {% endif %}
 
 ## 8. Generating a project (if you are not already in one)
@@ -220,6 +254,8 @@ the `macos-15` `.app` zip workflow). `mise run check` also runs
 `release.yml` off pull requests (releases are dispatched by release-please or
 `workflow_dispatch`), and `dist-workspace.toml`'s `rust-toolchain-version` is a
 derived copy of `mise.toml`'s `rust` pin checked by the template self-check.
+`dist-workspace.toml` targets Linux x86_64/aarch64 and Windows x64
+(`x86_64-pc-windows-msvc` on a `windows-2025` runner, shipped as a `.zip`).
 See [README.md](README.md#releasing).
 {% endif %}
 

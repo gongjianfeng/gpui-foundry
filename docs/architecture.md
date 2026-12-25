@@ -13,7 +13,7 @@ crates/core (app_core, no GPUI)            crates/app (lib `app` + thin main)
                                              settings   persisted JSON, unknown keys kept
                                              theme      light/dark palettes, AA contrast
 {% if preset != "minimal" %}
-  single_instance Unix socket hand-off       palette    command palette over the registry
+  single_instance hand-off (socket / pipe)   palette    command palette over the registry
                                              keybindings shortcut overrides in prefs.json
                                              history    undo/redo stacks of core Edit inverses
                                              i18n       English / Simplified Chinese text
@@ -121,7 +121,9 @@ by the explicit lib name `app_core`; `core` never depends on `app` or GPUI
 
 `app_core::paths::AppPaths::resolve(APP_ID)` picks the data directory:
 `~/Library/Application Support/<id>` on macOS, `$XDG_DATA_HOME/<id>` or
-`~/.local/share/<id>` on Linux, `%APPDATA%\<id>` on Windows. `APP_DATA_DIR`
+`~/.local/share/<id>` on Linux, `%APPDATA%\<id>` on Windows (falling back to
+`USERPROFILE\AppData\Roaming\<id>`, `HOME\AppData\Roaming\<id>`, then `<id>`).
+`APP_DATA_DIR`
 overrides it for tests and portable runs. `notes.json` and `settings.json`
 live there{% if preset != "minimal" %}, along with `prefs.json` (keybinding
 overrides){% endif %}. `settings.json` holds the theme preference, the
@@ -130,23 +132,24 @@ does not recognise.{% if preset != "minimal" %}
 
 ## Single instance and `app://` URLs
 
-Standard/full runs as a single instance per user, keyed by the socket path from
-`AppPaths::instance_socket(APP_ID)`: `APP_INSTANCE_SOCKET` when set, otherwise
-`$XDG_RUNTIME_DIR/<id>.sock` when that directory exists, falling back to
-`<data_dir>/instance.sock`. `app::run` asks `app_core::single_instance` at
-start-up:
+Standard/full runs as a single instance per user, keyed by the endpoint from
+`AppPaths::instance_socket(APP_ID)`. `app::run` asks
+`app_core::single_instance` at start-up:
 
-1. The first launch binds the Unix-domain socket and becomes the primary. It
-   starts `InstanceServer::start` on a background thread; the thread polls the
+1. The first launch binds the endpoint and becomes the primary. It starts
+   `InstanceServer::start` on a background thread; the thread polls the
    non-blocking listener and pushes each forwarded argument list into the
    `app::instance::Inbox`. Dropping the `ServerHandle` (held by the delivery
-   task) stops the thread and removes the socket file.
+   task) stops the thread and releases the endpoint.
 2. A later launch fails to bind, connects to the primary, sends one
    newline-terminated JSON request (`{"args":[...]}`), waits for the
    `{"ok":true}` acknowledgement and exits with code 0 before opening a window.
-   A stale socket left by a crashed primary (refused connect) is removed and
-   the bind is retried; concurrent launches elect exactly one primary and
-   forward the rest.
+   A stale endpoint left by a crashed primary is reclaimed: on Unix a refused
+   connect removes the socket file and retries the bind; on Windows the pipe
+   name disappears with the last handle, so a not-found connect retries the
+   create. Concurrent launches elect exactly one primary and forward the rest.
+   Requests are capped at 64 KiB and cut off after 2 s; malformed requests get
+   an error reply while the listener keeps serving.
 3. The primary parses `app://` URLs in its own arguments and in forwarded
    argument lists with `app::deep_link`. `app::app::spawn_link_delivery` runs a
    foreground task that awaits the inbox and applies links to the open window,
@@ -157,12 +160,52 @@ start-up:
    Other `app://` URLs show an "Unsupported link" status message; arguments
    that are not `app://` URLs are ignored.
 
-The socket and URL handling are Unix-only. Windows is experimental and does not
-implement hand-off: `SingleInstance::acquire` reports
-`InstanceError::UnsupportedPlatform`, and the app starts normally as a primary
-without a listener (start-up `app://` arguments are still applied). Registering
-`app://` with the operating system is out of scope; the app only reads its
-command line.
+`single_instance.rs` is one module with a platform-independent `protocol` layer
+(JSON-line request/response encoding, line validation, byte cap, timeout and
+failure mapping, accept-loop skeleton) plus `unix`, `windows` and `unsupported`
+backends selected by `cfg`. The Unix backend keeps the existing behavior:
+`APP_INSTANCE_SOCKET` overrides the path, otherwise `$XDG_RUNTIME_DIR/<id>.sock`
+when that directory exists, falling back to `<data_dir>/instance.sock`; a
+refused connect removes the stale socket file and retries the bind;
+`SO_RCVTIMEO`/`SO_SNDTIMEO` bound the I/O; `ServerHandle::Drop` joins the
+thread and removes the socket file. The Windows backend uses named pipes
+(`interprocess` 2.4.11 and a `widestring` security descriptor, Windows-target
+dependencies of standard/full only):
+
+- Default name `\\.\pipe\<app-id>-<16 hex>`: the suffix is FNV-1a 64 over the
+  UTF-16 code units of the data directory; `app-id` keeps `[A-Za-z0-9._-]`,
+  other characters become `_`, and it is truncated to 48 characters (the
+  longest result stays well under 256). `APP_INSTANCE_SOCKET` is used verbatim
+  as a full pipe path; invalid values (not starting with `\\.\pipe\`, empty
+  name part, a backslash in the name part, over 256 characters or a NUL) report
+  `InstanceError::Bind` with `InvalidInput`. `XDG_RUNTIME_DIR` is ignored.
+- The listener uses `FILE_FLAG_FIRST_PIPE_INSTANCE` and rejects remote clients;
+  its DACL allows full access only to the current user, LocalSystem and
+  built-in administrators (`D:P(A;;GA;;;CO)(A;;GA;;;SY)(A;;GA;;;\x42\x41)`;
+  the source escapes the last alias so `typos` does not flag it). The pipe is
+  per user, not per session, and there is no
+  socket file, so the code never calls `Path::exists()` on it. A stale primary
+  surfaces as a not-found connect and the acquire loop retries create.
+- The server reads with a non-blocking poll loop until a 2 s deadline (an empty
+  non-blocking read is `Ok(0)`, treated as no data yet) and switches to a
+  blocking write for the small response. The client connects with
+  `connect_by_path_with_wait_mode` and `ConnectWaitMode::Timeout` (the generic
+  `local_socket` connect ignores the wait mode), writes its request blocking,
+  then polls the response non-blocking with a 2 s deadline. Drop closes the
+  listener handle, which releases the pipe name.
+- Differences from Unix: no socket file, a busy pipe can take up to 2 s to
+  report `TimedOut`, pipe names are case-insensitive, and same-user sessions
+  share one primary.
+- If another user owns the pipe, the connection is refused: the app prints a
+  warning and starts as a standalone primary
+  (`Startup::Primary { server: None, warning }`). Cross-user access is a known
+  limitation and is not exercised in CI (the runner has one user).
+
+Platforms that are neither Unix nor Windows get a stub backend:
+`SingleInstance::acquire` returns `InstanceError::UnsupportedPlatform` ("not
+supported on this platform"), and the app starts as a primary without a
+listener. Registering `app://` with the operating system is out of scope; the
+app only reads its command line.
 {% endif %}
 
 ## Agent hooks, previews and perf
@@ -180,7 +223,8 @@ them independent of the other app modules (ADR 0003):
   for `gpui_kit::driver` replies.
 
 `APP_DATA_DIR` (core `paths`) and `APP_INSTANCE_SOCKET` (standard/full)
-override the data directory and single-instance socket.
+override the data directory and the single-instance endpoint (a socket path on
+macOS/Linux, a full pipe path on Windows).
 
 The app crate has an opt-in `driver` cargo feature
 (`driver = ["gpui-kit/driver"]`), off by default and only started in debug
@@ -192,17 +236,25 @@ over stdin, and writes `target/shots/<name>.png` (`main`; standard/full also
 harness to write median/min/max for `startup_ms`, `key_ms`, `click_ms` and
 `screenshot_ms` to `target/perf/baseline.txt`. Both scripts share
 `tools/driver-common.sh`, print a skip reason and exit 0 when `CI` is set or no
-desktop session is available, and never run in CI. Previews use the host
-renderer and are not baselines; `mise run screens` remains the approval path.
+desktop session is available, and never run in CI (on Windows they print
+`unsupported platform ... for gpui_kit::driver previews` and exit 0). Previews
+use the host renderer and are not baselines; `mise run screens` remains the
+approval path.
 
 ## Testing layout
 
 - `crates/core/tests/it.rs`: lifecycle, undo/redo with inverse edits, `fsio`
   fault injection (`FullDisk`, `Io` on sync, `Slow`), path resolution.{% if preset != "minimal" %}
-  `tests/single_instance.rs` covers the socket protocol: second-launch
-  forwarding and acknowledgement, stale-socket reclamation, concurrent
-  launches, malformed requests and bind errors (each test uses a short
-  `/tmp` path so it fits `SUN_LEN`).{% endif %}
+  `tests/single_instance.rs` covers the hand-off protocol: second-launch
+  forwarding and acknowledgement, stale-socket reclamation (Unix), pipe-name
+  release when the primary drops (Windows), concurrent launches, malformed
+  requests and bind errors. The protocol unit tests live in `single_instance`
+  and run on every platform; platform-specific integration tests are marked
+  `cfg(unix)` / `cfg(windows)` beside the shared ones in the same binary (Unix
+  tests use a short `/tmp` path so they fit `SUN_LEN`; Windows tests use unique
+  pipe names and never call `Path::exists()`). `paths.rs` carries the matching
+  `cfg(unix)` / `cfg(windows)` unit tests for endpoint and data-directory
+  resolution.{% endif %}
 - `crates/app/tests/it.rs`: GPUI `TestPlatform` tests — registry labels,
   create/edit/delete with persistence, reload, corrupt-file error page and
   retry (including the dry-run retry path), theme preference cycle and runtime
@@ -217,9 +269,10 @@ renderer and are not baselines; `mise run screens` remains the approval path.
   settles 8 frames, captures light and dark, asserts the expected size and more
   than two distinct colors, and writes `target/screens/<screen>.png` /
   `<screen>-dark.png`. Seeded `notes.json` and `settings.json` drive the
-  content and theme; assets come from `AppAssets`. On macOS it prints a skip
-  reason and passes; with `CI` set and no renderer it fails instead of
-  skipping. `minimal` captures the notes window only as a smoke check;
+  content and theme; assets come from `AppAssets`. On macOS and Windows it
+  prints a skip reason and passes (Windows has no headless renderer in gpui
+  0.3); with `CI` set and no renderer on Linux it fails instead of skipping.
+  `minimal` captures the notes window only as a smoke check;
   standard/full also open the palette (`AppView::open_palette`) and the
   keybindings settings page (`AppView::open_keybindings`).
 - Unit tests in each module cover its pure pieces (contrast, hex parsing,
@@ -247,9 +300,12 @@ renderer and are not baselines; `mise run screens` remains the approval path.
   checks (metadata, default off where the fetcher is never called, opt-in
   persistence with an injected fake fetcher), `app://` link handling (select,
   create, missing note and unknown-route status, ignored non-URL args),
-  start-up and forwarded links reaching a running window through the socket,
-  the inbox wake-up, `claim` primary/forward/degraded paths and the WCAG AA
-  contrast ratios of both palettes.
+  start-up and forwarded links reaching a running window through the
+  single-instance endpoint, the inbox wake-up, `claim` primary/forward/degraded
+  paths and the WCAG AA contrast ratios of both palettes. The app test helpers
+  pick the endpoint per platform (a short temp-dir socket on Unix, a unique
+  pipe name on Windows) and supply an invalid endpoint for the degradation
+  case.
 - Module unit tests cover `history` (undo/redo round trips, redo clearing,
   failed applies), `i18n` (language parsing, every key and action translated in
   both languages, template substitution), `about` (default-off state,
@@ -281,7 +337,11 @@ renderer and are not baselines; `mise run screens` remains the approval path.
 `fonts-dejavu-core`, `fonts-noto-cjk`; no Xvfb), mounts the project into a
 native-architecture container, sets `CI=1`, runs the `screens` target with
 nextest, and chowns `target/screens/` and the build cache back before exiting.
-CI's `screens-linux` job calls the same script. `minimal` only smoke-renders.
+On any platform other than macOS or Linux (for example Git Bash on Windows) the
+script prints `screens: skipped: unsupported platform ...` and exits 0 before
+the Docker check. CI's `screens-linux` job calls the same script, and the
+Windows CI job and `mise run check`/`quick` exclude the `screens` binary.
+`minimal` only smoke-renders.
 standard/full render `notes`, `palette` and `settings` (light and dark) and,
 only when `CI` is set, compare against the approved PNGs under
 `crates/app/tests/screens/linux/` (committed as plain files, no Git LFS).
@@ -298,7 +358,13 @@ job and the template self-check exclude the `screens` binary
 compare on the container image. The test deliberately ignores
 `CARGO_TARGET_DIR` for its output: the container points that at
 `target/linux-<arch>` for build artifacts, while screenshots always go to
-`<repo>/target/screens/`.
+`<repo>/target/screens/`. Windows has no headless renderer in gpui 0.3
+(`current_headless_renderer()` returns `Ok(None)`, and the test platform is a
+`NoopTextSystem`): `tests/screens.rs` skips with a reason on
+`target_os = "windows"`, the generated `test-windows` job excludes the
+`screens` binary from nextest, and approved baselines are still compared only
+on the Linux container renderer. `mise run check` / `quick` exclude the
+`screens` binary on every platform.
 
 {% if preset == "full" %}
 ## Release pipeline
@@ -319,18 +385,24 @@ compare on the container image. The test deliberately ignores
   `macos-app.yml` with `gh workflow run`, because `GITHUB_TOKEN`-created
   tags/releases do not trigger other workflows (`workflow_dispatch` is
   exempt).
-- **cargo-dist**: `dist-workspace.toml` targets `x86_64-unknown-linux-gnu`
-  and `aarch64-unknown-linux-gnu` (native `ubuntu-24.04`/`ubuntu-24.04-arm`
-  runners with apt build deps), with `cargo-auditable`, `cargo-cyclonedx`,
-  `github-attestations`, `checksum = "sha256"`, `dispatch-releases = true`,
+- **cargo-dist**: `dist-workspace.toml` targets `x86_64-unknown-linux-gnu`,
+  `aarch64-unknown-linux-gnu` and `x86_64-pc-windows-msvc` (native
+  `ubuntu-24.04` / `ubuntu-24.04-arm` runners with apt build deps, and
+  `windows-2025` producing a `.zip` and `.zip.sha256`), with
+  `cargo-auditable`, `cargo-cyclonedx`, `github-attestations`,
+  `checksum = "sha256"`, `dispatch-releases = true`,
   `create-release = false` (uploads into the release-please draft and
   undrafts it) and `pr-run-mode = "skip"` (no `pull_request` trigger: releases
   come from release-please or `workflow_dispatch`). Actions are pinned through
-  `github-action-commits`. `rust-toolchain-version` mirrors `mise.toml`'s
+  `github-action-commits`. Attestations cover the local artifacts (Linux
+  archives, Windows zip, macOS `.app` zip); global artifacts (SBOM,
+  `sha256.sum`, `source.tar.gz`) are not attested. There is no Windows
+  installer or code signing. `rust-toolchain-version` mirrors `mise.toml`'s
   `rust` pin because the release workflow builds with rustup, not mise;
-  templates-check asserts the two stay equal. `.github/workflows/release.yml`
-  is generated by `dist generate` and checked by `mise run check`
-  (`dist generate --check`). Windows is not a target.
+  templates-check asserts the two stay equal and that the Windows target is
+  present. `.github/workflows/release.yml` is generated by `dist generate` and
+  checked by `mise run check` (`dist generate --check`); adding a target
+  leaves it unchanged because the matrix comes from `dist plan` at run time.
 - **macOS `.app`**: `.github/workflows/macos-app.yml` runs on `macos-15`,
   builds the release binary and calls `tools/bundle/macos-release.sh`, which
   writes `<binary>.app` (`Info.plist` with the version from `--version` or

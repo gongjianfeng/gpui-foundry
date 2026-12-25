@@ -29,10 +29,10 @@ adds a command palette driven by the same action registry, a keybindings
 settings page whose overrides persist to `prefs.json`, undo/redo over the
 core reversible edits, an English/Simplified Chinese interface whose choice
 persists in `settings.json`, an About page with opt-in update checks
-(off by default, no network transport bundled), single-instance hand-off over
-a Unix socket and an `app://` URL scheme (`app://note/<id>`,
-`app://new?title=..&body=..`). It also ships the standard
-quality toolchain: `cargo machete`, `cargo deny check` (`deny.toml`),
+(off by default, no network transport bundled), single-instance hand-off
+(Unix domain socket on macOS/Linux, named pipe on Windows) and an `app://` URL
+scheme (`app://note/<id>`, `app://new?title=..&body=..`). It also ships the
+standard quality toolchain: `cargo machete`, `cargo deny check` (`deny.toml`),
 `gitleaks` (`.gitleaks.toml`), `lefthook` Git hooks and local `sccache`
 (`mise.toml` `[env]` sets `RUSTC_WRAPPER = "sccache"` for `mise run` and
 `mise exec`, while the dist-generated release workflow builds without it).
@@ -46,9 +46,12 @@ version row shows `version (commit)`), and the release pipeline:
 release-please, cargo-dist and a macOS `.app` zip. See [Releasing](#releasing).
 {% endif %}
 
-> **Windows is experimental.** gpui-kit builds on Windows, but this template's
-> Windows path is not covered by CI yet. macOS 15+ (Xcode CLT) and Linux are
-> the supported platforms.
+> **Supported platforms:** macOS 15+ (Xcode Command Line Tools), Linux
+> (Ubuntu 24.04) and Windows 10/11 x64 (`x86_64-pc-windows-msvc`). All three
+> presets build, lint and test on each platform in CI; Windows ARM64 is not
+> supported. Approved screenshot baselines are rendered and compared only in
+> the Linux container; see [docs/features.md](docs/features.md#platforms) for
+> the per-platform matrix.
 
 ## Quick start
 
@@ -72,6 +75,12 @@ sudo apt-get install -y --no-install-recommends \
 `mesa-vulkan-drivers` provides the lavapipe software renderer and the fonts
 keep offscreen screenshots stable; no display server or Xvfb is needed.
 
+On Windows 10/11 x64, install Visual Studio Build Tools with the **Desktop
+development with C++** workload and a Windows SDK, plus
+[Git for Windows](https://gitforwindows.org/) (Git Bash); after `mise install`,
+run `rustup component add rustfmt clippy` once. PowerShell and WSL are not
+needed. See [SETUP.md §2](SETUP.md#2-platform-prerequisites).
+
 See [SETUP.md](SETUP.md) for details, and [CONTRIBUTING.md](CONTRIBUTING.md)
 before sending changes.
 
@@ -91,9 +100,16 @@ before sending changes.
 | `APP_DATA_DIR=/tmp/notes mise run app` | Run against a disposable data directory. |
 | `APP_THEME=dark APP_DRY_RUN=1 mise run app` | Override the start-up theme and run without writing any file. |
 
+On Windows, `mise run app`, `mise run quick` and `mise run check` behave as
+above (inline tasks run through `cmd /c`); `mise run screens` prints a skip
+reason and exits 0 because screenshots render only in the Linux container, and
+`mise run shot` / `mise run perf` print an unsupported-platform skip reason and
+exit 0.
+
 Notes and settings live in the per-user data directory
 (`~/Library/Application Support/{{project-name}}` on macOS,
-`$XDG_DATA_HOME/{{project-name}}` on Linux). Set `APP_DATA_DIR` to override it.
+`$XDG_DATA_HOME/{{project-name}}` on Linux,
+`%APPDATA%\{{project-name}}` on Windows). Set `APP_DATA_DIR` to override it.
 `APP_THEME=light|dark|system` overrides the theme for the first frame without
 rewriting `settings.json`; `APP_DRY_RUN=1` (or `true`/`yes`/`on`) keeps every
 mutation in memory, writes nothing and logs `[dry-run] <Action>` lines to
@@ -106,10 +122,15 @@ in `settings.json`.
 
 ### Single instance and `app://` URLs
 
-The first launch binds a Unix domain socket (`$XDG_RUNTIME_DIR/<id>.sock` when
-that directory exists, otherwise `<data_dir>/instance.sock`; set
-`APP_INSTANCE_SOCKET` to override it). Launching the app again with arguments
-forwards them to the running instance and exits:
+The first launch binds the single-instance endpoint and becomes the primary.
+On macOS and Linux it is a Unix domain socket (`$XDG_RUNTIME_DIR/<id>.sock`
+when that directory exists, otherwise `<data_dir>/instance.sock`). On Windows
+it is a per-user named pipe `\\.\pipe\<id>-<16hex>` derived from a hash of the
+data directory; there is no socket file, the pipe is per user (not per
+session), and `XDG_RUNTIME_DIR` is ignored. Set `APP_INSTANCE_SOCKET` to
+override the endpoint (on Windows it must be a full `\\.\pipe\<name>` path).
+Launching the app again with arguments forwards them to the running instance
+and exits with code 0 before opening a window:
 
 ```sh
 mise run app -- app://note/1
@@ -119,10 +140,10 @@ mise run app -- 'app://new?title=From+URL&body=Hello'
 `app://note/<id>` selects an existing note (a missing id shows a status
 message), `app://new?title=<text>&body=<text>` creates and selects a note, and
 any other `app://` URL shows an "Unsupported link" status message. Arguments
-that are not `app://` URLs are ignored. The socket hand-off is Unix-only; on
-Windows (experimental) each launch opens its own window. Registering `app://`
-with the operating system is out of scope — the app only reads its own
-command line.
+that are not `app://` URLs are ignored. If another user owns the Windows pipe,
+the connection is refused: the app prints a warning and starts as a standalone
+primary instead of failing. Registering `app://` with the operating system is
+out of scope — the app only reads its own command line.
 {% endif %}
 
 ## Project layout
@@ -131,7 +152,7 @@ command line.
 crates/
   core/   # no GPUI: domain model, reversible Edit, atomic fsio, paths, notes JSON store
 {% if preset != "minimal" %}
-          # + single_instance (Unix socket hand-off)
+          # + single_instance (single-instance hand-off)
 {% endif %}
   app/    # gpui-kit window: lib + thin main; actions, app, theme, settings, notes, error_page, assets
 {% if preset != "minimal" %}
@@ -154,9 +175,10 @@ cover window interactions, persistence and the error page{% if preset != "minima
 `tests/standard.rs` additionally covers the command palette, keybindings
 persistence, undo/redo against core edits, language switching, the About page
 and default-off update checks, `app://` link handling, start-up and forwarded
-links reaching the running window through the Unix socket, unknown-key
-preservation and the WCAG AA theme. `crates/core/tests/single_instance.rs`
-covers the socket protocol itself{% endif %}{% if preset == "full" %}. The
+links reaching the running window through the single-instance endpoint (Unix
+domain socket or Windows named pipe), unknown-key preservation and the WCAG AA
+theme. `crates/core/tests/single_instance.rs`
+covers the hand-off protocol itself{% endif %}{% if preset == "full" %}. The
 `full` preset adds a `full` module to `tests/it.rs` that checks the injected
 build commit, the version display and that the release configuration files are
 present{% endif %}.
@@ -164,9 +186,12 @@ present{% endif %}.
 The `screens` target renders light and dark PNGs through `HeadlessAppContext` +
 `current_headless_renderer()` (Mesa lavapipe in the container), asserts the
 image size and that it is not blank, and writes `target/screens/<name>.png` /
-`<name>-dark.png`. On macOS it prints a skip reason and passes; `mise run
-screens` runs it in the Linux container, the same script and image as CI's
-`screens-linux` job. `minimal` is a smoke check for the notes window only.
+`<name>-dark.png`. On macOS it prints a skip reason and passes; on Windows it
+also skips because gpui 0.3 has no headless renderer there. `mise run check`
+and `mise run quick` exclude the `screens` binary on every platform, and the
+Windows CI job excludes it too. `mise run screens` runs it in the Linux
+container, the same script and image as CI's `screens-linux` job. `minimal` is
+a smoke check for the notes window only.
 standard/full render `notes`, `palette` and `settings` and, when `CI` is set,
 compare them against the approved PNGs in `crates/app/tests/screens/linux/`
 (plain files, no Git LFS). A changed screen fails with a red
@@ -205,7 +230,9 @@ Conventional commits on `main` drive releases:
 3. `.github/workflows/release.yml` is generated by cargo-dist from
    `dist-workspace.toml` (do not edit it by hand; run `dist generate`, or let
    `mise run check` run `dist generate --check`). On dispatch it builds Linux
-   `x86_64` and `aarch64` archives, `.sha256` files, a CycloneDX SBOM
+   `x86_64` and `aarch64` archives and a Windows `x86_64` zip
+   (`<app>-x86_64-pc-windows-msvc.zip`, exe at the zip root, on a
+   `windows-2025` runner) with `.sha256` files, a CycloneDX SBOM
    (`cargo cyclonedx`) and cargo-auditable binaries, creates GitHub Artifact
    Attestations, uploads everything to the draft release and undrafts it.
 4. `.github/workflows/macos-app.yml` builds the `.app` bundle and zip on a
@@ -214,13 +241,18 @@ Conventional commits on `main` drive releases:
    cargo-dist has no macOS `.app` bundle packaging, so it cannot be merged
    into the dist-generated workflow.
 
-Windows produces no release artifacts in this phase; Homebrew cask and
+Windows releases as a `.zip`: there is no installer (`.msi`/`.ps1`) and no
+code signing in this phase, so unzip it and run the `.exe`. Attestations cover
+the local artifacts (Linux archives, Windows zip, macOS `.app` zip); the global
+SBOM, `sha256.sum` and `source.tar.gz` are not attested. Homebrew cask and
 AppImage are reserved for later full work. Before the first release, replace
 `OWNER` in `crates/app/Cargo.toml`'s `repository` URL with your GitHub user or
 organization. Builds inject the commit SHA into `BUILD_COMMIT` (`GITHUB_SHA`,
 a SHA-like `GITHUB_REF`, local `git rev-parse --short=7 HEAD`, otherwise
 `dev`), and the About page shows `version (commit)`. Verify a downloaded
-artifact with `gh attestation verify <file> --repo <owner>/<repo>`.
+artifact with `gh attestation verify <file> --repo <owner>/<repo>` (for
+example `gh attestation verify <app>-x86_64-pc-windows-msvc.zip --repo
+<owner>/<repo>`).
 
 The release-please config uses the `simple` strategy because this workspace
 inherits its version from `[workspace.package]`; the shared `Cargo.toml` and

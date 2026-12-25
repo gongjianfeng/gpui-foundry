@@ -94,8 +94,8 @@ Monday routine for the PR:
 6. Record API breaks or workarounds in `docs/lessons.md` and update the
    historical checklist below when the shape repeats.
 7. Merge only when `mise run check` and the PR's CI (including
-   `screens-linux` and `templates-matrix` on the template repository) are
-   green.
+   `screens-linux`, `test-windows` and `templates-matrix` on the template
+   repository) are green.
 
 ### Historical checklist: 0.11 → 1.1
 

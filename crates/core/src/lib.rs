@@ -3,8 +3,8 @@
 //! This crate owns everything that does not need a window: the note domain
 //! model, reversible [`edit::Edit`] operations, atomic file writes in
 //! [`fsio`], per-user [`paths`], and JSON persistence in [`notes`].{% if preset != "minimal" %}
-//! Standard/full also provide the Unix-socket [`single_instance`] protocol for
-//! single-instance hand-off.{% endif %}
+//! Standard/full also provide the [`single_instance`] hand-off protocol
+//! (Unix domain socket on macOS/Linux, named pipe on Windows).{% endif %}
 //!
 //! It must never depend on GPUI or on `crates/app` (see `docs/adr/0002`).
 //!
