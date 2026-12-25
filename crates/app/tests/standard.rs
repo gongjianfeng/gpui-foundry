@@ -33,7 +33,7 @@ use gpui_kit::{
 use serde_json::{Value, json};
 
 use super::open_app;
-use crate::common::{ShortDir, TempDir, open_window};
+use crate::common::{InstanceEndpoint, TempDir, invalid_instance_endpoint, open_window};
 
 struct FakeFetcher {
     calls: Rc<Cell<usize>>,
@@ -941,10 +941,9 @@ fn forwarded_launch_url_reaches_the_running_window_through_the_socket(
     let (handle, view) = open_app(cx, paths);
     let window_handle: gpui_kit::AnyWindowHandle = handle.into();
 
-    let socket_dir = ShortDir::new("delivery");
-    let socket = socket_dir.path().join("instance.sock");
+    let endpoint = InstanceEndpoint::new("delivery");
     let inbox = Inbox::new();
-    let startup = claim_with_socket(&socket, &["app://note/1".to_owned()], &inbox);
+    let startup = claim_with_socket(endpoint.path(), &["app://note/1".to_owned()], &inbox);
     let Startup::Primary {
         server: Some(server),
         warning: None,
@@ -957,7 +956,7 @@ fn forwarded_launch_url_reaches_the_running_window_through_the_socket(
     // The server queues the argument list in the inbox; the foreground task is
     // started below so the test scheduler never sees a wake from another thread.
     let second = claim_with_socket(
-        &socket,
+        endpoint.path(),
         &["app://note/2".to_owned()],
         &Inbox::new(),
     );
@@ -1058,10 +1057,9 @@ fn inbox_queues_cross_thread_messages_and_wakes_a_parked_waiter(cx: &mut TestApp
 
 #[test]
 fn claim_elects_primary_forwards_second_launch_and_degrades_on_errors() {
-    let socket_dir = ShortDir::new("claim");
-    let socket = socket_dir.path().join("instance.sock");
+    let endpoint = InstanceEndpoint::new("claim");
     let inbox = Inbox::new();
-    let startup = claim_with_socket(&socket, &["app://note/1".to_owned()], &inbox);
+    let startup = claim_with_socket(endpoint.path(), &["app://note/1".to_owned()], &inbox);
     let Startup::Primary {
         server: Some(server),
         warning: None,
@@ -1069,10 +1067,10 @@ fn claim_elects_primary_forwards_second_launch_and_degrades_on_errors() {
     else {
         panic!("first launch should become the primary instance");
     };
-    assert_eq!(server.path(), socket);
+    assert_eq!(server.path(), endpoint.path());
 
     let second = claim_with_socket(
-        &socket,
+        endpoint.path(),
         &["app://note/2".to_owned()],
         &Inbox::new(),
     );
@@ -1084,13 +1082,26 @@ fn claim_elects_primary_forwards_second_launch_and_degrades_on_errors() {
     assert_eq!(inbox.try_recv(), None);
 
     drop(server);
-    assert!(!socket.exists());
+    #[cfg(unix)]
+    assert!(!endpoint.path().exists());
+    // Windows has no socket file to inspect: dropping the primary releases the
+    // pipe name, so claiming the same endpoint becomes primary again.
+    #[cfg(windows)]
+    {
+        let again = claim_with_socket(endpoint.path(), &[], &Inbox::new());
+        let Startup::Primary {
+            server: Some(server),
+            warning: None,
+        } = again
+        else {
+            panic!("re-claiming the released pipe should become primary");
+        };
+        assert_eq!(server.path(), endpoint.path());
+    }
 
-    // A socket path that cannot be created degrades to a normal launch.
-    let blocker = socket_dir.path().join("blocker");
-    std::fs::write(&blocker, b"not a directory").unwrap();
-    let broken = blocker.join("instance.sock");
-    let degraded = claim_with_socket(&broken, &[], &Inbox::new());
+    // An endpoint that cannot be bound degrades to a normal launch.
+    let broken = invalid_instance_endpoint();
+    let degraded = claim_with_socket(broken.path(), &[], &Inbox::new());
     assert!(matches!(
         degraded,
         Startup::Primary {

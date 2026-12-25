@@ -7,10 +7,11 @@
 //! inside `tools/screens/`) and writes `target/screens/<name>.png` and
 //! `target/screens/<name>-dark.png`.
 //!
-//! macOS always skips: the real Mac platform can only be created on the main
-//! thread (zed #67713) and tests run on worker threads. A missing renderer
-//! skips locally, but fails when `CI` is set so CI cannot go green without
-//! rendering.
+//! macOS and Windows always skip: the real Mac platform can only be created on
+//! the main thread (zed #67713) and tests run on worker threads, and gpui 0.3
+//! has no headless renderer on Windows (`current_headless_renderer()` returns
+//! `Ok(None)`). On Linux a missing renderer skips locally, but fails when `CI`
+//! is set so CI cannot go green without rendering.
 //!
 //! `minimal` smoke-renders the notes screen only (non-blank assertion, no
 //! baseline). standard/full also render the palette and settings pages and,
@@ -138,18 +139,28 @@ fn missing_renderer_skips_locally_but_fails_in_ci() {
     assert!(panicked, "CI must fail when the renderer is missing");
 }
 
+#[test]
+fn platform_skip_reason_names_the_platform_without_a_renderer() {
+    #[cfg(target_os = "macos")]
+    assert!(platform_skip_reason().unwrap().contains("macOS"));
+    #[cfg(target_os = "windows")]
+    {
+        let reason = platform_skip_reason().unwrap();
+        assert!(reason.contains("Windows"));
+        assert!(reason.contains("no headless renderer"));
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    assert!(platform_skip_reason().is_none());
+}
+
 /// Returns `Ok(())` when this platform can render, or the reason to skip.
 fn platform_gate() -> Result<(), String> {
     if simulates_no_renderer() {
         return renderer_skip_reason(false, ci_set())
             .map_or(Ok(()), |reason| Err(format!("{reason} (simulated)")));
     }
-    if cfg!(target_os = "macos") {
-        return Err(
-            "macOS: GPUI's Mac platform can only be created on the main thread; \
-             run `mise run screens` in the Linux container"
-                .to_owned(),
-        );
+    if let Some(reason) = platform_skip_reason() {
+        return Err(reason);
     }
     match current_headless_renderer() {
         Ok(Some(_)) => Ok(()),
@@ -162,6 +173,26 @@ fn platform_gate() -> Result<(), String> {
             Err(format!("headless GPU renderer failed to start: {error}"))
         }
     }
+}
+
+/// Platforms that can never render the offscreen screens, with the reason.
+fn platform_skip_reason() -> Option<String> {
+    if cfg!(target_os = "windows") {
+        return Some(
+            "Windows: gpui 0.3 has no headless renderer \
+             (current_headless_renderer() returns None); \
+             run `mise run screens` in the Linux container"
+                .to_owned(),
+        );
+    }
+    if cfg!(target_os = "macos") {
+        return Some(
+            "macOS: GPUI's Mac platform can only be created on the main thread; \
+             run `mise run screens` in the Linux container"
+                .to_owned(),
+        );
+    }
+    None
 }
 
 fn renderer_skip_reason(available: bool, ci: bool) -> Option<String> {
