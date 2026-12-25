@@ -27,16 +27,6 @@ use std::{
     error::Error,
     fmt, io,
     path::{Path, PathBuf},
-};
-
-/// Largest request or response line accepted on the socket, in bytes.
-pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
-
-#[cfg(unix)]
-use std::{
-    fs,
-    io::{BufRead as _, BufReader, Read as _, Write as _},
-    os::unix::net::{UnixListener, UnixStream},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -45,15 +35,13 @@ use std::{
     time::Duration,
 };
 
-#[cfg(unix)]
+/// Largest request or response line accepted on the socket, in bytes.
+pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
-#[cfg(unix)]
 const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(5);
-#[cfg(unix)]
 const CONNECT_ATTEMPTS: usize = 3;
-#[cfg(unix)]
 const CONNECT_RETRY_DELAY: Duration = Duration::from_millis(10);
-#[cfg(unix)]
 const MAX_ACQUIRE_ATTEMPTS: usize = 5;
 
 /// Error while acquiring, serving or forwarding to the single-instance socket.
@@ -173,19 +161,330 @@ impl Error for InstanceError {
     }
 }
 
-#[cfg(unix)]
-mod unix {
-    use super::*;
+/// Outcome of [`SingleInstance::acquire`].
+#[derive(Debug)]
+pub enum Acquire {
+    /// No other instance was running; this process owns the endpoint.
+    Primary(InstanceServer),
+    /// Another instance received the arguments; exit without a window.
+    Forwarded,
+}
+
+/// Keeps the listener thread alive; dropping it stops the thread and
+/// removes the socket file.
+#[derive(Debug)]
+pub struct ServerHandle {
+    shutdown: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+    path: PathBuf,
+}
+
+impl ServerHandle {
+    /// Returns the socket path this handle is serving.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for ServerHandle {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Runs `accept_one` on the named listener thread until the handle is dropped.
+///
+/// [`io::ErrorKind::WouldBlock`] polls every [`IDLE_POLL_INTERVAL`],
+/// [`io::ErrorKind::Interrupted`] retries immediately and any other error
+/// stops the loop.
+fn spawn_accept_loop<A>(path: PathBuf, mut accept_one: A) -> Result<ServerHandle, InstanceError>
+where
+    A: FnMut() -> io::Result<()> + Send + 'static,
+{
+    let thread_path = path.clone();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let thread_shutdown = Arc::clone(&shutdown);
+    let thread = thread::Builder::new()
+        .name("single-instance".to_owned())
+        .spawn(move || {
+            while !thread_shutdown.load(Ordering::Acquire) {
+                match accept_one() {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(IDLE_POLL_INTERVAL);
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+        })
+        .map_err(|source| InstanceError::Spawn {
+            path: thread_path,
+            source,
+        })?;
+    Ok(ServerHandle {
+        shutdown,
+        thread: Some(thread),
+        path,
+    })
+}
+
+/// Entry point for acquiring the single-instance endpoint.
+pub struct SingleInstance;
+
+impl SingleInstance {
+    /// Tries to become the primary instance at `path`, forwarding `args`
+    /// to the existing primary when the endpoint is already taken.
+    ///
+    /// The first call on a fresh path binds the endpoint and returns
+    /// [`Acquire::Primary`]. Later calls connect, send `args`, wait for the
+    /// primary's acknowledgement and return [`Acquire::Forwarded`]. A stale
+    /// socket file left by a crashed primary is removed and reclaimed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InstanceError`] when the socket directory cannot be
+    /// created, the endpoint cannot be bound, or an existing instance cannot
+    /// be reached or rejects the request.
+    pub fn acquire(path: &Path, args: &[String]) -> Result<Acquire, InstanceError> {
+        #[cfg(unix)]
+        {
+            unix::acquire(path, args)
+        }
+        #[cfg(windows)]
+        {
+            windows::acquire(path, args)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            unsupported::acquire(path, args)
+        }
+    }
+}
+
+/// Platform-neutral JSON-line protocol shared by every backend.
+mod protocol {
+    use std::{fmt, io, path::Path};
+
     use serde::{Deserialize, Serialize};
 
-    /// Outcome of [`SingleInstance::acquire`].
-    #[derive(Debug)]
-    pub enum Acquire {
-        /// No other instance was running; this process owns the socket.
-        Primary(InstanceServer),
-        /// Another instance received the arguments; exit without a window.
-        Forwarded,
+    use super::{InstanceError, MAX_MESSAGE_BYTES};
+
+    #[derive(Debug, Serialize, Deserialize)]
+    pub(super) struct Request {
+        args: Vec<String>,
     }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    pub(super) struct Response {
+        pub(super) ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub(super) error: Option<String>,
+    }
+
+    pub(super) enum ReadError {
+        Io(io::Error),
+        Protocol(String),
+    }
+
+    pub(super) enum ForwardFailure {
+        Connect(io::Error),
+        Exchange { op: &'static str, source: io::Error },
+        Protocol(String),
+    }
+
+    impl ForwardFailure {
+        pub(super) fn into_instance_error(self, path: &Path) -> InstanceError {
+            match self {
+                Self::Connect(source) => InstanceError::Connect {
+                    path: path.to_path_buf(),
+                    source,
+                },
+                Self::Exchange { op, source } => InstanceError::Io {
+                    op,
+                    path: path.to_path_buf(),
+                    source,
+                },
+                Self::Protocol(message) => InstanceError::Protocol {
+                    path: path.to_path_buf(),
+                    message,
+                },
+            }
+        }
+    }
+
+    /// Internal encoding/decoding failure. The public [`InstanceError`] adds
+    /// the socket path at the outermost boundary.
+    #[derive(Debug)]
+    pub(super) enum MessageError {
+        Encode(serde_json::Error),
+        Decode(String),
+    }
+
+    impl fmt::Display for MessageError {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match self {
+                Self::Encode(error) => write!(formatter, "could not encode request: {error}"),
+                Self::Decode(message) => formatter.write_str(message),
+            }
+        }
+    }
+
+    pub(super) fn encode_request(args: &[String]) -> Result<String, MessageError> {
+        serde_json::to_string(&Request {
+            args: args.to_vec(),
+        })
+        .map_err(MessageError::Encode)
+    }
+
+    /// Decodes one newline-terminated request line.
+    ///
+    /// The [`MAX_MESSAGE_BYTES`] bound is enforced where the line is read
+    /// (`read_line` + `line_to_str`), so it is not repeated here.
+    pub(super) fn decode_request(line: &str) -> Result<Vec<String>, MessageError> {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            return Err(MessageError::Decode("empty request".to_owned()));
+        }
+        serde_json::from_str::<Request>(trimmed)
+            .map(|request| request.args)
+            .map_err(|error| MessageError::Decode(format!("invalid request JSON: {error}")))
+    }
+
+    pub(super) fn line_to_str(bytes: &[u8]) -> Result<&str, ReadError> {
+        if bytes.is_empty() {
+            return Err(ReadError::Protocol(
+                "peer closed before sending a line".to_owned(),
+            ));
+        }
+        if bytes.len() > MAX_MESSAGE_BYTES {
+            return Err(ReadError::Protocol(format!(
+                "message exceeds {MAX_MESSAGE_BYTES} bytes"
+            )));
+        }
+        if !bytes.ends_with(b"\n") {
+            return Err(ReadError::Protocol(
+                "message is missing its newline terminator".to_owned(),
+            ));
+        }
+        std::str::from_utf8(bytes)
+            .map_err(|_| ReadError::Protocol("message is not valid UTF-8".to_owned()))
+    }
+
+    pub(super) fn write_line<W: io::Write>(mut writer: W, line: &str) -> io::Result<()> {
+        writer.write_all(line.as_bytes())?;
+        writer.write_all(b"\n")?;
+        writer.flush()
+    }
+
+    pub(super) fn write_response<W: io::Write>(writer: W, response: &Response) -> io::Result<()> {
+        let line = serde_json::to_string(response).map_err(io::Error::other)?;
+        write_line(writer, &line)
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::unwrap_used)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn request_round_trips_urls_and_arguments() {
+            let args = vec![
+                "app://note/42".to_owned(),
+                "--flag".to_owned(),
+                "app://new?title=Hello%20World&body=a+b".to_owned(),
+            ];
+            let encoded = encode_request(&args).unwrap();
+            assert!(encoded.starts_with('{'));
+            assert_eq!(decode_request(&encoded).unwrap(), args);
+        }
+
+        #[test]
+        fn decode_rejects_invalid_messages() {
+            assert!(matches!(
+                decode_request("not json\n"),
+                Err(MessageError::Decode(_))
+            ));
+            assert!(matches!(
+                decode_request("{\"other\":[]}\n"),
+                Err(MessageError::Decode(_))
+            ));
+            assert!(matches!(decode_request("\n"), Err(MessageError::Decode(_))));
+            assert!(
+                decode_request("{\"args\":[]}").is_ok(),
+                "the trimmed line does not need a trailing newline"
+            );
+        }
+
+        #[test]
+        fn message_errors_carry_a_usable_description() {
+            let error = decode_request("not json\n").unwrap_err();
+            assert!(error.to_string().contains("invalid request JSON"));
+            let empty = decode_request("\n").unwrap_err();
+            assert_eq!(empty.to_string(), "empty request");
+        }
+
+        #[test]
+        fn line_checks_require_a_newline_and_size_bound() {
+            assert!(matches!(line_to_str(b""), Err(ReadError::Protocol(_))));
+            assert!(matches!(
+                line_to_str(b"{\"args\":[]}"),
+                Err(ReadError::Protocol(_))
+            ));
+            assert!(line_to_str(b"{\"args\":[]}\n").is_ok());
+            let oversized = vec![b'x'; MAX_MESSAGE_BYTES + 1];
+            assert!(matches!(
+                line_to_str(&oversized),
+                Err(ReadError::Protocol(_))
+            ));
+        }
+
+        #[test]
+        fn responses_round_trip() {
+            let ok = Response {
+                ok: true,
+                error: None,
+            };
+            assert_eq!(write_json(&ok), "{\"ok\":true}");
+            let failed = Response {
+                ok: false,
+                error: Some("bad".to_owned()),
+            };
+            let decoded: Response = serde_json::from_str(&write_json(&failed)).unwrap();
+            assert!(!decoded.ok);
+            assert_eq!(decoded.error.as_deref(), Some("bad"));
+        }
+
+        fn write_json(response: &Response) -> String {
+            serde_json::to_string(response).unwrap()
+        }
+    }
+}
+
+#[cfg(unix)]
+mod unix {
+    use std::{
+        fs,
+        io::{self, BufRead as _, BufReader, Read as _},
+        os::unix::net::{UnixListener, UnixStream},
+        path::{Path, PathBuf},
+        thread,
+    };
+
+    use super::protocol::{
+        ForwardFailure, ReadError, Response, decode_request, encode_request, line_to_str,
+        write_line, write_response,
+    };
+    use super::{
+        Acquire, CONNECT_ATTEMPTS, CONNECT_RETRY_DELAY, IO_TIMEOUT, InstanceError,
+        MAX_ACQUIRE_ATTEMPTS, MAX_MESSAGE_BYTES, ServerHandle, spawn_accept_loop,
+    };
 
     /// Owns a bound listening socket until [`InstanceServer::start`] hands it
     /// to a background thread. Dropping the value before `start` removes the
@@ -248,230 +547,91 @@ mod unix {
                     source,
                 });
             }
-            let thread_path = path.clone();
-            let shutdown = Arc::new(AtomicBool::new(false));
-            let thread_shutdown = Arc::clone(&shutdown);
-            let thread = thread::Builder::new()
-                .name("single-instance".to_owned())
-                .spawn(move || {
-                    while !thread_shutdown.load(Ordering::Acquire) {
-                        match listener.accept() {
-                            Ok((stream, _)) => handle_connection(&stream, &mut on_message),
-                            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                                thread::sleep(IDLE_POLL_INTERVAL);
-                            }
-                            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                            Err(_) => break,
-                        }
-                    }
-                })
-                .map_err(|source| {
-                    // The armed cleanup removes the socket file when it drops.
-                    InstanceError::Spawn {
-                        path: thread_path,
-                        source,
-                    }
-                })?;
+            let handle = spawn_accept_loop(path, move || {
+                let (stream, _) = listener.accept()?;
+                handle_connection(&stream, &mut on_message);
+                Ok(())
+            })?;
             cleanup.disarm();
-            Ok(ServerHandle {
-                shutdown,
-                thread: Some(thread),
-                path,
-            })
-        }
-    }
-
-    /// Keeps the listener thread alive; dropping it stops the thread and
-    /// removes the socket file.
-    #[derive(Debug)]
-    pub struct ServerHandle {
-        shutdown: Arc<AtomicBool>,
-        thread: Option<JoinHandle<()>>,
-        path: PathBuf,
-    }
-
-    impl ServerHandle {
-        /// Returns the socket path this handle is serving.
-        #[must_use]
-        pub fn path(&self) -> &Path {
-            &self.path
-        }
-    }
-
-    impl Drop for ServerHandle {
-        fn drop(&mut self) {
-            self.shutdown.store(true, Ordering::Release);
-            if let Some(thread) = self.thread.take() {
-                let _ = thread.join();
-            }
-            let _ = fs::remove_file(&self.path);
+            Ok(handle)
         }
     }
 
     /// Entry point for acquiring the single-instance socket.
-    pub struct SingleInstance;
-
-    impl SingleInstance {
-        /// Tries to become the primary instance at `path`, forwarding `args`
-        /// to the existing primary when the socket is already taken.
-        ///
-        /// The first call on a fresh path binds the socket and returns
-        /// [`Acquire::Primary`]. Later calls connect, send `args`, wait for the
-        /// primary's acknowledgement and return [`Acquire::Forwarded`]. A stale
-        /// socket file left by a crashed primary is removed and reclaimed.
-        ///
-        /// # Errors
-        ///
-        /// Returns [`InstanceError`] when the socket directory cannot be
-        /// created, the socket cannot be bound, or an existing instance cannot
-        /// be reached or rejects the request.
-        pub fn acquire(path: &Path, args: &[String]) -> Result<Acquire, InstanceError> {
-            if let Some(parent) = path
-                .parent()
-                .filter(|parent| !parent.as_os_str().is_empty())
-            {
-                fs::create_dir_all(parent).map_err(|source| InstanceError::CreateDir {
-                    path: parent.to_path_buf(),
-                    source,
-                })?;
-            }
-            for _ in 0..MAX_ACQUIRE_ATTEMPTS {
-                match UnixListener::bind(path) {
-                    Ok(listener) => {
-                        return Ok(Acquire::Primary(InstanceServer {
-                            listener,
+    ///
+    /// Tries to become the primary instance at `path`, forwarding `args` to
+    /// the existing primary when the socket is already taken.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InstanceError`] when the socket directory cannot be created,
+    /// the socket cannot be bound, or an existing instance cannot be reached
+    /// or rejects the request.
+    pub(super) fn acquire(path: &Path, args: &[String]) -> Result<Acquire, InstanceError> {
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            fs::create_dir_all(parent).map_err(|source| InstanceError::CreateDir {
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+        for _ in 0..MAX_ACQUIRE_ATTEMPTS {
+            match UnixListener::bind(path) {
+                Ok(listener) => {
+                    return Ok(Acquire::Primary(InstanceServer {
+                        listener,
+                        path: path.to_path_buf(),
+                        cleanup: SocketCleanup {
                             path: path.to_path_buf(),
-                            cleanup: SocketCleanup {
-                                path: path.to_path_buf(),
-                                armed: true,
-                            },
-                        }));
-                    }
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::AddrInUse | io::ErrorKind::AlreadyExists
-                        ) =>
-                    {
-                        match forward_with_retry(path, args) {
-                            Ok(()) => return Ok(Acquire::Forwarded),
-                            Err(ForwardFailure::Connect(source))
-                                if matches!(
-                                    source.kind(),
-                                    io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
-                                ) =>
-                            {
-                                // Stale socket file from a crashed primary.
-                                match fs::remove_file(path) {
-                                    Ok(()) => {}
-                                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                                    Err(source) => {
-                                        return Err(InstanceError::Io {
-                                            op: "remove stale socket",
-                                            path: path.to_path_buf(),
-                                            source,
-                                        });
-                                    }
+                            armed: true,
+                        },
+                    }));
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::AddrInUse | io::ErrorKind::AlreadyExists
+                    ) =>
+                {
+                    match forward_with_retry(path, args) {
+                        Ok(()) => return Ok(Acquire::Forwarded),
+                        Err(ForwardFailure::Connect(source))
+                            if matches!(
+                                source.kind(),
+                                io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
+                            ) =>
+                        {
+                            // Stale socket file from a crashed primary.
+                            match fs::remove_file(path) {
+                                Ok(()) => {}
+                                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                                Err(source) => {
+                                    return Err(InstanceError::Io {
+                                        op: "remove stale socket",
+                                        path: path.to_path_buf(),
+                                        source,
+                                    });
                                 }
                             }
-                            Err(failure) => {
-                                return Err(failure.into_instance_error(path));
-                            }
+                        }
+                        Err(failure) => {
+                            return Err(failure.into_instance_error(path));
                         }
                     }
-                    Err(source) => {
-                        return Err(InstanceError::Bind {
-                            path: path.to_path_buf(),
-                            source,
-                        });
-                    }
+                }
+                Err(source) => {
+                    return Err(InstanceError::Bind {
+                        path: path.to_path_buf(),
+                        source,
+                    });
                 }
             }
-            Err(InstanceError::Contended {
-                path: path.to_path_buf(),
-            })
         }
-    }
-
-    #[derive(Debug, Serialize, Deserialize)]
-    struct Request {
-        args: Vec<String>,
-    }
-
-    #[derive(Debug, Serialize, Deserialize)]
-    struct Response {
-        ok: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        error: Option<String>,
-    }
-
-    enum ReadError {
-        Io(io::Error),
-        Protocol(String),
-    }
-
-    enum ForwardFailure {
-        Connect(io::Error),
-        Exchange { op: &'static str, source: io::Error },
-        Protocol(String),
-    }
-
-    impl ForwardFailure {
-        fn into_instance_error(self, path: &Path) -> InstanceError {
-            match self {
-                Self::Connect(source) => InstanceError::Connect {
-                    path: path.to_path_buf(),
-                    source,
-                },
-                Self::Exchange { op, source } => InstanceError::Io {
-                    op,
-                    path: path.to_path_buf(),
-                    source,
-                },
-                Self::Protocol(message) => InstanceError::Protocol {
-                    path: path.to_path_buf(),
-                    message,
-                },
-            }
-        }
-    }
-
-    /// Internal encoding/decoding failure. The public [`InstanceError`] adds
-    /// the socket path at the outermost boundary.
-    #[derive(Debug)]
-    enum MessageError {
-        Encode(serde_json::Error),
-        Decode(String),
-    }
-
-    impl fmt::Display for MessageError {
-        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            match self {
-                Self::Encode(error) => write!(formatter, "could not encode request: {error}"),
-                Self::Decode(message) => formatter.write_str(message),
-            }
-        }
-    }
-
-    fn encode_request(args: &[String]) -> Result<String, MessageError> {
-        serde_json::to_string(&Request {
-            args: args.to_vec(),
+        Err(InstanceError::Contended {
+            path: path.to_path_buf(),
         })
-        .map_err(MessageError::Encode)
-    }
-
-    /// Decodes one newline-terminated request line.
-    ///
-    /// The [`MAX_MESSAGE_BYTES`] bound is enforced where the line is read
-    /// (`read_line` + `line_to_str`), so it is not repeated here.
-    fn decode_request(line: &str) -> Result<Vec<String>, MessageError> {
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if trimmed.is_empty() {
-            return Err(MessageError::Decode("empty request".to_owned()));
-        }
-        serde_json::from_str::<Request>(trimmed)
-            .map(|request| request.args)
-            .map_err(|error| MessageError::Decode(format!("invalid request JSON: {error}")))
     }
 
     fn read_line(stream: &UnixStream) -> io::Result<Vec<u8>> {
@@ -482,26 +642,6 @@ mod unix {
             .take((MAX_MESSAGE_BYTES + 1) as u64)
             .read_until(b'\n', &mut buffer)?;
         Ok(buffer)
-    }
-
-    fn line_to_str(bytes: &[u8]) -> Result<&str, ReadError> {
-        if bytes.is_empty() {
-            return Err(ReadError::Protocol(
-                "peer closed before sending a line".to_owned(),
-            ));
-        }
-        if bytes.len() > MAX_MESSAGE_BYTES {
-            return Err(ReadError::Protocol(format!(
-                "message exceeds {MAX_MESSAGE_BYTES} bytes"
-            )));
-        }
-        if !bytes.ends_with(b"\n") {
-            return Err(ReadError::Protocol(
-                "message is missing its newline terminator".to_owned(),
-            ));
-        }
-        std::str::from_utf8(bytes)
-            .map_err(|_| ReadError::Protocol("message is not valid UTF-8".to_owned()))
     }
 
     fn read_request(stream: &UnixStream) -> Result<Vec<String>, ReadError> {
@@ -515,18 +655,6 @@ mod unix {
         let line = line_to_str(&bytes)?;
         serde_json::from_str::<Response>(line.trim_end_matches(['\r', '\n']))
             .map_err(|error| ReadError::Protocol(format!("invalid response JSON: {error}")))
-    }
-
-    fn write_line(stream: &UnixStream, line: &str) -> io::Result<()> {
-        let mut writer = stream;
-        writer.write_all(line.as_bytes())?;
-        writer.write_all(b"\n")?;
-        writer.flush()
-    }
-
-    fn write_response(stream: &UnixStream, response: &Response) -> io::Result<()> {
-        let line = serde_json::to_string(response).map_err(io::Error::other)?;
-        write_line(stream, &line)
     }
 
     fn handle_connection<F: FnMut(Vec<String>)>(stream: &UnixStream, on_message: &mut F) {
@@ -610,107 +738,25 @@ mod unix {
             }
         }
     }
-
-    #[cfg(test)]
-    #[allow(clippy::unwrap_used)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn request_round_trips_urls_and_arguments() {
-            let args = vec![
-                "app://note/42".to_owned(),
-                "--flag".to_owned(),
-                "app://new?title=Hello%20World&body=a+b".to_owned(),
-            ];
-            let encoded = encode_request(&args).unwrap();
-            assert!(encoded.starts_with('{'));
-            assert_eq!(decode_request(&encoded).unwrap(), args);
-        }
-
-        #[test]
-        fn decode_rejects_invalid_messages() {
-            assert!(matches!(
-                decode_request("not json\n"),
-                Err(MessageError::Decode(_))
-            ));
-            assert!(matches!(
-                decode_request("{\"other\":[]}\n"),
-                Err(MessageError::Decode(_))
-            ));
-            assert!(matches!(
-                decode_request("\n"),
-                Err(MessageError::Decode(_))
-            ));
-            assert!(
-                decode_request("{\"args\":[]}").is_ok(),
-                "the trimmed line does not need a trailing newline"
-            );
-        }
-
-        #[test]
-        fn message_errors_carry_a_usable_description() {
-            let error = decode_request("not json\n").unwrap_err();
-            assert!(error.to_string().contains("invalid request JSON"));
-            let empty = decode_request("\n").unwrap_err();
-            assert_eq!(empty.to_string(), "empty request");
-        }
-
-        #[test]
-        fn line_checks_require_a_newline_and_size_bound() {
-            assert!(matches!(line_to_str(b""), Err(ReadError::Protocol(_))));
-            assert!(matches!(
-                line_to_str(b"{\"args\":[]}"),
-                Err(ReadError::Protocol(_))
-            ));
-            assert!(line_to_str(b"{\"args\":[]}\n").is_ok());
-            let oversized = vec![b'x'; MAX_MESSAGE_BYTES + 1];
-            assert!(matches!(
-                line_to_str(&oversized),
-                Err(ReadError::Protocol(_))
-            ));
-        }
-
-        #[test]
-        fn responses_round_trip() {
-            let ok = Response {
-                ok: true,
-                error: None,
-            };
-            assert_eq!(write_json(&ok), "{\"ok\":true}");
-            let failed = Response {
-                ok: false,
-                error: Some("bad".to_owned()),
-            };
-            let decoded: Response = serde_json::from_str(&write_json(&failed)).unwrap();
-            assert!(!decoded.ok);
-            assert_eq!(decoded.error.as_deref(), Some("bad"));
-        }
-
-        fn write_json(response: &Response) -> String {
-            serde_json::to_string(response).unwrap()
-        }
-    }
 }
 
 #[cfg(unix)]
-pub use unix::{Acquire, InstanceServer, ServerHandle, SingleInstance};
+pub use unix::InstanceServer;
 
-#[cfg(not(unix))]
-mod unsupported {
-    use super::InstanceError;
+#[cfg(windows)]
+pub use windows::InstanceServer;
+
+#[cfg(not(any(unix, windows)))]
+pub use unsupported::InstanceServer;
+
+/// Placeholder backend until the Windows named-pipe implementation lands.
+#[cfg(windows)]
+mod windows {
     use std::path::Path;
 
-    /// Outcome of [`SingleInstance::acquire`]; non-Unix builds never forward.
-    #[derive(Debug)]
-    pub enum Acquire {
-        /// No other instance was running.
-        Primary(InstanceServer),
-        /// Another instance received the arguments.
-        Forwarded,
-    }
+    use super::{Acquire, InstanceError, ServerHandle};
 
-    /// Placeholder for platforms without Unix domain sockets.
+    /// Placeholder for the named-pipe listener.
     #[derive(Debug)]
     pub struct InstanceServer;
 
@@ -728,24 +774,47 @@ mod unsupported {
         }
     }
 
-    /// Placeholder server handle for platforms without Unix domain sockets.
+    /// Reports that single-instance hand-off is not supported here.
+    ///
+    /// # Errors
+    ///
+    /// Always returns [`InstanceError::UnsupportedPlatform`].
+    pub(super) fn acquire(_path: &Path, _args: &[String]) -> Result<Acquire, InstanceError> {
+        Err(InstanceError::UnsupportedPlatform)
+    }
+}
+
+/// Placeholder backend for platforms without single-instance support.
+#[cfg(not(any(unix, windows)))]
+mod unsupported {
+    use std::path::Path;
+
+    use super::{Acquire, InstanceError, ServerHandle};
+
+    /// Placeholder for platforms without single-instance endpoints.
     #[derive(Debug)]
-    pub struct ServerHandle;
+    pub struct InstanceServer;
 
-    /// Entry point for acquiring the single-instance socket.
-    pub struct SingleInstance;
-
-    impl SingleInstance {
-        /// Reports that single-instance hand-off is not supported here.
+    impl InstanceServer {
+        /// Always fails with [`InstanceError::UnsupportedPlatform`].
         ///
         /// # Errors
         ///
         /// Always returns [`InstanceError::UnsupportedPlatform`].
-        pub fn acquire(_path: &Path, _args: &[String]) -> Result<Acquire, InstanceError> {
+        pub fn start<F>(self, _on_message: F) -> Result<ServerHandle, InstanceError>
+        where
+            F: FnMut(Vec<String>) + Send + 'static,
+        {
             Err(InstanceError::UnsupportedPlatform)
         }
     }
-}
 
-#[cfg(not(unix))]
-pub use unsupported::{Acquire, InstanceServer, ServerHandle, SingleInstance};
+    /// Reports that single-instance hand-off is not supported here.
+    ///
+    /// # Errors
+    ///
+    /// Always returns [`InstanceError::UnsupportedPlatform`].
+    pub(super) fn acquire(_path: &Path, _args: &[String]) -> Result<Acquire, InstanceError> {
+        Err(InstanceError::UnsupportedPlatform)
+    }
+}
