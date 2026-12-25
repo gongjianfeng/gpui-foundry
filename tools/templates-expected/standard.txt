@@ -4,6 +4,7 @@
 # `[conditional.'preset == "minimal"'] ignore` in cargo-generate.toml.
 # One relative path per line; keep sorted (`LC_ALL=C sort`).
 .config/nextest.toml
+.gitattributes
 .github/renovate.json
 .github/workflows/ci.yml
 .github/workflows/screens-update.yml

@@ -174,6 +174,12 @@ if [ "$NEEDS_FULL" -eq 1 ]; then
     fi
   done
 fi
+# Windows commonly provides only `python.exe`; prefer `python3`, fall back to
+# `python` for the renovate config check below.
+PYTHON_BIN="python3"
+if ! command -v python3 >/dev/null 2>&1 && command -v python >/dev/null 2>&1; then
+  PYTHON_BIN="python"
+fi
 echo "work dir: $WORK_DIR"
 echo "target dir: $CARGO_TARGET_DIR"
 
@@ -343,7 +349,7 @@ for preset in "${PRESETS[@]}"; do
     "taplo|taplo fmt --check"
     "typos|typos"
     "shell|find tools -type f -name '*.sh' -print0 | xargs -0 -n1 bash -n"
-    "renovate|python3 -m json.tool .github/renovate.json > /dev/null"
+    "renovate|$PYTHON_BIN -m json.tool .github/renovate.json > /dev/null"
   )
   if [ "$preset" != "minimal" ]; then
     steps+=(
