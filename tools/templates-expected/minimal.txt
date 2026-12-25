@@ -3,6 +3,7 @@
 # `#` comments are ignored. Update this list whenever the template adds or
 # removes a file, otherwise templates-check fails on purpose.
 .config/nextest.toml
+.gitattributes
 .github/renovate.json
 .github/workflows/ci.yml
 .gitignore

@@ -21,6 +21,9 @@
 #   SCREENS_IMAGE         image tag (default: gpui-screens)
 #   SCREENS_CARGO_VOLUME  named volume for the cargo registry (default:
 #                         gpui-screens-cargo)
+#
+# On platforms other than macOS and Linux (for example Git Bash on Windows)
+# it prints a skip reason and exits 0 before any Docker command runs.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -33,6 +36,15 @@ case "${1:-}" in
   *)
     echo "usage: $0 [update]" >&2
     exit 2
+    ;;
+esac
+
+platform="$(uname -s)"
+case "$platform" in
+  Darwin|Linux) ;;
+  *)
+    echo "screens: skipped: unsupported platform $platform; screenshots render in a Linux container on Linux or macOS"
+    exit 0
     ;;
 esac
 

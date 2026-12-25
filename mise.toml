@@ -36,14 +36,17 @@ run = "cargo run -p {{project-name}}-app"
 [tasks.screens]
 description = "Render screenshots in a Linux container (needs Docker, native arch; pass `update` to approve baselines)"
 run = "tools/screens.sh"
+shell = "bash -c"
 
 [tasks.shot]
 description = "Render deterministic PNG previews with gpui_kit::driver (local preview only; skips in CI or without a desktop session)"
 run = "tools/shot.sh"
+shell = "bash -c"
 
 [tasks.perf]
 description = "Measure startup and key/click latency with gpui_kit::driver (local only; skips in CI or without a desktop session)"
 run = "tools/perf.sh"
+shell = "bash -c"
 
 [tasks.check]
 description = "Full quality gate; mirrors the CI jobs"
@@ -61,7 +64,7 @@ run = [
   "dist generate --check",
   #{% endif %}
   "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings",
-  "cargo nextest run --workspace --locked",
+  'cargo nextest run --workspace --locked -E "not binary(screens)"',
   "cargo build --workspace --locked",
 ]
 
@@ -70,5 +73,5 @@ description = "Fast subset: format check, clippy and tests"
 run = [
   "cargo fmt --all -- --check",
   "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings",
-  "cargo nextest run --workspace --locked",
+  'cargo nextest run --workspace --locked -E "not binary(screens)"',
 ]
