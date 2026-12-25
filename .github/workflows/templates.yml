@@ -257,6 +257,7 @@ jobs:
           TEMPLATES_CHECK_WORK_DIR: ${{ runner.temp }}/templates-check
           CARGO_TARGET_DIR: ${{ runner.temp }}/templates-check/target
         run: |
+          mkdir -p "$TEMPLATES_CHECK_WORK_DIR"
           for preset in minimal standard; do
             rm -rf "$TEMPLATES_CHECK_WORK_DIR/demo-$preset"
             cargo-generate generate --path . --name "demo-$preset" \
