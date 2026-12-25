@@ -317,6 +317,7 @@ mod tests {
         assert!(!long_name.contains('\\'));
         assert!(long_text.len() <= 256);
     }
+{% endif %}
 
     #[cfg(windows)]
     #[test]
@@ -352,7 +353,6 @@ mod tests {
         let fallback = AppPaths::resolve_with("demo", env(&[]));
         assert_eq!(fallback.data_dir(), Path::new("demo"));
     }
-{% endif %}
 
     #[test]
     fn app_data_dir_override_wins() {
