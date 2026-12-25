@@ -1,27 +1,32 @@
-//! Single-instance hand-off over a Unix domain socket (standard/full).
+//! Single-instance hand-off over a Unix domain socket or a Windows named pipe
+//! (standard/full).
 //!
-//! A launch first tries to bind a listening socket at the path from
+//! A launch first tries to bind a listening endpoint at the path from
 //! [`crate::paths::AppPaths::instance_socket`]. If the bind succeeds it is the
 //! primary instance and [`InstanceServer::start`] serves incoming launches on
-//! a background thread. If the socket is already in use it connects to the
+//! a background thread. If the endpoint is already in use it connects to the
 //! primary, forwards its command-line arguments as one newline-terminated JSON
 //! request (`{"args":["..."]}`), waits for the `{"ok":true}` acknowledgement
 //! and reports [`Acquire::Forwarded`] so the caller can exit.
 //!
 //! Robustness details:
 //!
-//! - A stale socket file (a crashed primary) is detected by a refused connect,
-//!   removed, and the bind is retried.
+//! - A stale endpoint (a crashed primary) is reclaimed: the Unix backend
+//!   removes a refused socket file and retries the bind; on Windows the pipe
+//!   name disappears with the last handle, so a not-found connect retries the
+//!   create.
 //! - Concurrent launches race on the bind; exactly one becomes primary. The
-//!   losers connect and forward (retrying if the path is being replaced).
+//!   losers connect and forward (retrying if the endpoint is being replaced).
 //! - Requests are capped at [`MAX_MESSAGE_BYTES`](self) bytes and the server
 //!   never blocks longer than the short I/O timeout on a misbehaving client.
-//! - Dropping [`ServerHandle`] stops the thread and removes the socket file.
+//! - Dropping [`ServerHandle`] stops the thread and releases the endpoint
+//!   (the socket file is removed on Unix; the Windows pipe name is freed when
+//!   the listener handle closes).
 //!
-//! This module is Unix-only. Other platforms get a small stub whose
+//! Platforms that are neither Unix nor Windows get a small stub whose
 //! [`SingleInstance::acquire`] reports [`InstanceError::UnsupportedPlatform`];
 //! callers treat that like any other start-up warning and run without
-//! hand-off (Windows is experimental and out of scope for this template).
+//! hand-off.
 
 use std::{
     error::Error,
@@ -96,7 +101,7 @@ pub enum InstanceError {
         /// Underlying error.
         source: io::Error,
     },
-    /// Single-instance hand-off is only implemented for Unix sockets.
+    /// Single-instance hand-off is not supported on this platform.
     UnsupportedPlatform,
 }
 
@@ -141,7 +146,7 @@ impl fmt::Display for InstanceError {
             Self::UnsupportedPlatform => {
                 write!(
                     formatter,
-                    "single-instance: hand-off is only supported on Unix"
+                    "single-instance: hand-off is not supported on this platform"
                 )
             }
         }
@@ -171,7 +176,7 @@ pub enum Acquire {
 }
 
 /// Keeps the listener thread alive; dropping it stops the thread and
-/// removes the socket file.
+/// releases the endpoint (removing the socket file on Unix).
 #[derive(Debug)]
 pub struct ServerHandle {
     shutdown: Arc<AtomicBool>,
@@ -242,16 +247,17 @@ impl SingleInstance {
     /// Tries to become the primary instance at `path`, forwarding `args`
     /// to the existing primary when the endpoint is already taken.
     ///
-    /// The first call on a fresh path binds the endpoint and returns
+    /// The first call on a fresh endpoint binds it and returns
     /// [`Acquire::Primary`]. Later calls connect, send `args`, wait for the
     /// primary's acknowledgement and return [`Acquire::Forwarded`]. A stale
-    /// socket file left by a crashed primary is removed and reclaimed.
+    /// endpoint left by a crashed primary is reclaimed.
     ///
     /// # Errors
     ///
     /// Returns [`InstanceError`] when the socket directory cannot be
-    /// created, the endpoint cannot be bound, or an existing instance cannot
-    /// be reached or rejects the request.
+    /// created, the endpoint cannot be bound (including an invalid named-pipe
+    /// path on Windows), or an existing instance cannot be reached or rejects
+    /// the request.
     pub fn acquire(path: &Path, args: &[String]) -> Result<Acquire, InstanceError> {
         #[cfg(unix)]
         {
@@ -749,38 +755,339 @@ pub use windows::InstanceServer;
 #[cfg(not(any(unix, windows)))]
 pub use unsupported::InstanceServer;
 
-/// Placeholder backend until the Windows named-pipe implementation lands.
+/// Named-pipe backend for Windows.
 #[cfg(windows)]
 mod windows {
-    use std::path::Path;
+    use std::{
+        io,
+        os::windows::ffi::OsStrExt as _,
+        path::{Path, PathBuf},
+        thread,
+        time::Instant,
+    };
 
-    use super::{Acquire, InstanceError, ServerHandle};
+    use interprocess::{
+        ConnectWaitMode, TryClone as _,
+        local_socket::{
+            GenericFilePath, Listener, ListenerNonblockingMode, ListenerOptions,
+            Stream as LocalSocketStream, ToFsName as _,
+            traits::{Listener as _, Stream as _},
+        },
+        os::windows::{
+            local_socket::ListenerOptionsExt as _,
+            named_pipe::{DuplexPipeStream, pipe_mode},
+            security_descriptor::SecurityDescriptor,
+        },
+    };
+    use widestring::U16CString;
 
-    /// Placeholder for the named-pipe listener.
+    use super::protocol::{
+        ForwardFailure, ReadError, Response, decode_request, encode_request, line_to_str,
+        write_line, write_response,
+    };
+    use super::{
+        Acquire, CONNECT_ATTEMPTS, CONNECT_RETRY_DELAY, IDLE_POLL_INTERVAL, IO_TIMEOUT,
+        InstanceError, MAX_ACQUIRE_ATTEMPTS, MAX_MESSAGE_BYTES, ServerHandle, spawn_accept_loop,
+    };
+
+    /// Prefix of a local named-pipe path.
+    const PIPE_PREFIX: &str = r"\\.\pipe\";
+
+    /// Maximum named-pipe path length accepted by the acquire path.
+    const MAX_PIPE_PATH_UNITS: usize = 256;
+
+    /// `ERROR_ACCESS_DENIED`, returned by a second
+    /// `FILE_FLAG_FIRST_PIPE_INSTANCE` create while a primary owns the name.
+    const ERROR_ACCESS_DENIED: i32 = 5;
+
+    /// `ERROR_NO_DATA`, sometimes surfaced by a non-blocking read on an empty
+    /// pipe.
+    const ERROR_NO_DATA: i32 = 232;
+
+    /// Grants full access to the current user, system and built-in
+    /// administrators; interprocess additionally sets
+    /// `PIPE_REJECT_REMOTE_CLIENTS`.
+    // `\x42\x41` is the security-descriptor alias for built-in administrators.
+    const PIPE_SECURITY_DESCRIPTOR: &str =
+        "D:P(A;;GA;;;CO)(A;;GA;;;SY)(A;;GA;;;\x42\x41)";
+
+    /// Owns a bound named-pipe listener until [`InstanceServer::start`] hands
+    /// it to a background thread.
     #[derive(Debug)]
-    pub struct InstanceServer;
+    pub struct InstanceServer {
+        listener: Listener,
+        path: PathBuf,
+    }
 
     impl InstanceServer {
-        /// Always fails with [`InstanceError::UnsupportedPlatform`].
+        /// Serves forwarded messages on a background thread.
+        ///
+        /// `on_message` runs for every valid request, after which the primary
+        /// acknowledges the sender. Keep the returned [`ServerHandle`] alive
+        /// for as long as the application runs; dropping it stops the thread
+        /// and releases the pipe name.
         ///
         /// # Errors
         ///
-        /// Always returns [`InstanceError::UnsupportedPlatform`].
-        pub fn start<F>(self, _on_message: F) -> Result<ServerHandle, InstanceError>
+        /// Returns [`InstanceError::Spawn`] when the listener thread cannot be
+        /// created.
+        pub fn start<F>(self, mut on_message: F) -> Result<ServerHandle, InstanceError>
         where
             F: FnMut(Vec<String>) + Send + 'static,
         {
-            Err(InstanceError::UnsupportedPlatform)
+            let Self { listener, path } = self;
+            spawn_accept_loop(path, move || {
+                let stream = listener.accept()?;
+                handle_connection(&stream, &mut on_message);
+                Ok(())
+            })
         }
     }
 
-    /// Reports that single-instance hand-off is not supported here.
+    /// Entry point for acquiring the single-instance pipe.
     ///
     /// # Errors
     ///
-    /// Always returns [`InstanceError::UnsupportedPlatform`].
-    pub(super) fn acquire(_path: &Path, _args: &[String]) -> Result<Acquire, InstanceError> {
-        Err(InstanceError::UnsupportedPlatform)
+    /// Returns [`InstanceError`] when `path` is not a valid pipe path, the
+    /// pipe cannot be created, or an existing instance cannot be reached or
+    /// rejects the request.
+    pub(super) fn acquire(path: &Path, args: &[String]) -> Result<Acquire, InstanceError> {
+        validate_pipe_path(path)?;
+        let name = path
+            .to_fs_name::<GenericFilePath>()
+            .map_err(|source| InstanceError::Bind {
+                path: path.to_path_buf(),
+                source,
+            })?;
+        let descriptor = security_descriptor().map_err(|source| InstanceError::Bind {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        for _ in 0..MAX_ACQUIRE_ATTEMPTS {
+            let descriptor = descriptor
+                .try_clone()
+                .map_err(|source| InstanceError::Bind {
+                    path: path.to_path_buf(),
+                    source,
+                })?;
+            let options = ListenerOptions::new()
+                .name(name.clone())
+                .nonblocking(ListenerNonblockingMode::Both)
+                .security_descriptor(descriptor);
+            match options.create_sync() {
+                Ok(listener) => {
+                    return Ok(Acquire::Primary(InstanceServer {
+                        listener,
+                        path: path.to_path_buf(),
+                    }));
+                }
+                Err(error) if is_pipe_in_use(&error) => match forward_with_retry(path, args) {
+                    Ok(()) => return Ok(Acquire::Forwarded),
+                    Err(ForwardFailure::Connect(source))
+                        if matches!(
+                            source.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                        ) =>
+                    {
+                        // No primary is listening any more (it exited or
+                        // crashed); retry creating the pipe.
+                    }
+                    Err(failure) => return Err(failure.into_instance_error(path)),
+                },
+                Err(source) => {
+                    return Err(InstanceError::Bind {
+                        path: path.to_path_buf(),
+                        source,
+                    });
+                }
+            }
+        }
+        Err(InstanceError::Contended {
+            path: path.to_path_buf(),
+        })
+    }
+
+    fn security_descriptor() -> io::Result<SecurityDescriptor> {
+        let sddl = U16CString::from_str(PIPE_SECURITY_DESCRIPTOR).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "pipe security descriptor contains NUL",
+            )
+        })?;
+        SecurityDescriptor::deserialize(&sddl)
+    }
+
+    fn validate_pipe_path(path: &Path) -> Result<(), InstanceError> {
+        let invalid = |message: &str| InstanceError::Bind {
+            path: path.to_path_buf(),
+            source: io::Error::new(io::ErrorKind::InvalidInput, message.to_owned()),
+        };
+        let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if wide.contains(&0) {
+            return Err(invalid("pipe path contains a NUL character"));
+        }
+        if wide.len() > MAX_PIPE_PATH_UNITS {
+            return Err(invalid("pipe path is longer than 256 characters"));
+        }
+        let prefix: Vec<u16> = PIPE_PREFIX.encode_utf16().collect();
+        if !wide.starts_with(&prefix) {
+            return Err(invalid(r"pipe path must start with \\.\pipe\"));
+        }
+        let name = &wide[prefix.len()..];
+        if name.is_empty() {
+            return Err(invalid("pipe name is empty"));
+        }
+        if name.contains(&u16::from(b'\\')) {
+            return Err(invalid("pipe name must not contain a backslash"));
+        }
+        Ok(())
+    }
+
+    fn is_pipe_in_use(error: &io::Error) -> bool {
+        error.raw_os_error() == Some(ERROR_ACCESS_DENIED)
+            || error.kind() == io::ErrorKind::PermissionDenied
+    }
+
+    fn is_no_data(error: &io::Error) -> bool {
+        error.kind() == io::ErrorKind::WouldBlock || error.raw_os_error() == Some(ERROR_NO_DATA)
+    }
+
+    fn handle_connection<F: FnMut(Vec<String>)>(stream: &LocalSocketStream, on_message: &mut F) {
+        // Accepted streams inherit the listener's non-blocking mode; make sure
+        // the read loop below never blocks past its deadline.
+        let _ = stream.set_nonblocking(true);
+        let deadline = Instant::now() + IO_TIMEOUT;
+        let response = match read_request(stream, deadline) {
+            Ok(args) => {
+                on_message(args);
+                Response {
+                    ok: true,
+                    error: None,
+                }
+            }
+            Err(ReadError::Io(_)) => return,
+            Err(ReadError::Protocol(message)) => Response {
+                ok: false,
+                error: Some(message),
+            },
+        };
+        // The response is tiny and fits the default pipe buffer; block until
+        // it is sent instead of polling.
+        let _ = stream.set_nonblocking(false);
+        let _ = write_response(stream, &response);
+    }
+
+    fn read_request(
+        stream: &LocalSocketStream,
+        deadline: Instant,
+    ) -> Result<Vec<String>, ReadError> {
+        let bytes = read_line_until(stream, deadline)?;
+        let line = line_to_str(&bytes)?;
+        decode_request(line).map_err(|error| ReadError::Protocol(error.to_string()))
+    }
+
+    fn read_response(
+        stream: &DuplexPipeStream<pipe_mode::Bytes>,
+        deadline: Instant,
+    ) -> Result<Response, ReadError> {
+        let bytes = read_line_until(stream, deadline)?;
+        let line = line_to_str(&bytes)?;
+        serde_json::from_str::<Response>(line.trim_end_matches(['\r', '\n']))
+            .map_err(|error| ReadError::Protocol(format!("invalid response JSON: {error}")))
+    }
+
+    /// Polls a non-blocking stream until one line (or an oversized message) is
+    /// read. An empty non-blocking read returns `Ok(0)`, which means "no data
+    /// yet" on a Windows pipe.
+    ///
+    /// Reads in 4 KiB chunks so a request a few kilobytes over the cap is
+    /// drained in the same pass that trips the cap, letting a blocking writer's
+    /// flush finish before the error response arrives.
+    fn read_line_until(mut reader: impl io::Read, deadline: Instant) -> Result<Vec<u8>, ReadError> {
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) => wait_for_data(deadline)?,
+                Ok(count) => {
+                    buffer.extend_from_slice(&chunk[..count]);
+                    if buffer.ends_with(b"\n") || buffer.len() > MAX_MESSAGE_BYTES {
+                        return Ok(buffer);
+                    }
+                }
+                Err(error) if is_no_data(&error) => wait_for_data(deadline)?,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(ReadError::Io(error)),
+            }
+        }
+    }
+
+    fn wait_for_data(deadline: Instant) -> Result<(), ReadError> {
+        if Instant::now() >= deadline {
+            return Err(ReadError::Io(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "timed out waiting for a message",
+            )));
+        }
+        thread::sleep(IDLE_POLL_INTERVAL);
+        Ok(())
+    }
+
+    fn forward(path: &Path, args: &[String]) -> Result<(), ForwardFailure> {
+        let stream = DuplexPipeStream::<pipe_mode::Bytes>::connect_by_path_with_wait_mode(
+            path,
+            ConnectWaitMode::Timeout(IO_TIMEOUT),
+        )
+        .map_err(ForwardFailure::Connect)?;
+        let request =
+            encode_request(args).map_err(|error| ForwardFailure::Protocol(error.to_string()))?;
+        write_line(&stream, &request).map_err(|source| ForwardFailure::Exchange {
+            op: "write request",
+            source,
+        })?;
+        stream
+            .set_nonblocking(true)
+            .map_err(|source| ForwardFailure::Exchange {
+                op: "set nonblocking",
+                source,
+            })?;
+        let deadline = Instant::now() + IO_TIMEOUT;
+        match read_response(&stream, deadline) {
+            Ok(response) if response.ok => Ok(()),
+            Ok(response) => {
+                Err(ForwardFailure::Protocol(response.error.unwrap_or_else(
+                    || "existing instance rejected the request".to_owned(),
+                )))
+            }
+            Err(ReadError::Io(source)) => Err(ForwardFailure::Exchange {
+                op: "read response",
+                source,
+            }),
+            Err(ReadError::Protocol(message)) => Err(ForwardFailure::Protocol(message)),
+        }
+    }
+
+    /// Retries a not-found connect a couple of times: a primary that just
+    /// created the pipe may not have started accepting yet, and must not be
+    /// mistaken for a crashed primary.
+    fn forward_with_retry(path: &Path, args: &[String]) -> Result<(), ForwardFailure> {
+        let mut attempt = 1;
+        loop {
+            match forward(path, args) {
+                Ok(()) => return Ok(()),
+                Err(ForwardFailure::Connect(source))
+                    if attempt < CONNECT_ATTEMPTS
+                        && matches!(
+                            source.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                        ) =>
+                {
+                    attempt += 1;
+                    thread::sleep(CONNECT_RETRY_DELAY);
+                }
+                Err(error) => return Err(error),
+            }
+        }
     }
 }
 

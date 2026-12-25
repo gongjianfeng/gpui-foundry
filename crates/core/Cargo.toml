@@ -16,6 +16,12 @@ path = "src/lib.rs"
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
+{%- if preset != "minimal" %}
+
+[target.'cfg(windows)'.dependencies]
+interprocess = "=2.4.11"
+widestring = "=1.2.1"
+{%- endif %}
 
 [lints]
 workspace = true
