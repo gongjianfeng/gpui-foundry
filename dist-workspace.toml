@@ -8,9 +8,10 @@
 #   1. release-please opens/merges version PRs and creates a draft GitHub
 #      Release (`draft: true`, `force-tag-creation: true`) with tag `vX.Y.Z`.
 #   2. release-please.yml dispatches this workflow with `-f tag=vX.Y.Z`.
-#   3. cargo-dist builds Linux archives, checksums, CycloneDX SBOM and
-#      attestations, uploads them to the draft release and undrafts it
-#      (`create-release = false` because release-please created the draft).
+#   3. cargo-dist builds Linux archives and a Windows x64 zip, checksums,
+#      CycloneDX SBOM and attestations, uploads them to the draft release and
+#      undrafts it (`create-release = false` because release-please created the
+#      draft).
 #   4. `.github/workflows/macos-app.yml` builds the macOS `.app` zip in its own
 #      job on `macos-15`: cargo-dist has no macOS `.app` bundle packaging, so
 #      that part cannot live in this dist-generated workflow.
@@ -27,9 +28,13 @@ ci = "github"
 # No installers in this phase: shell/powershell installers are not used,
 # Homebrew cask and AppImage are reserved for P3.
 installers = []
-# Linux only: x86_64 and aarch64. Windows does not publish artifacts, and
-# macOS is shipped as a `.app` zip by macos-app.yml.
-targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+# Linux x86_64/aarch64 archives plus the Windows x64 zip; macOS is shipped as
+# a `.app` zip by macos-app.yml.
+targets = [
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+  "x86_64-pc-windows-msvc",
+]
 # sha256 files for every archive plus a combined sha256.sum.
 checksum = "sha256"
 # Embed the dependency tree (`cargo auditable build`).
@@ -75,6 +80,7 @@ vulkan-validationlayers = "*"
 [dist.github-custom-runners]
 x86_64-unknown-linux-gnu = "ubuntu-24.04"
 aarch64-unknown-linux-gnu = "ubuntu-24.04-arm"
+x86_64-pc-windows-msvc = "windows-2025"
 
 # Pin every action used by the generated release workflow to a commit SHA.
 [dist.github-action-commits]

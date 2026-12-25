@@ -324,6 +324,12 @@ for preset in "${PRESETS[@]}"; do
     else
       fail "full: mise.toml pins a rust version"
     fi
+    targets_block="$(awk '/^targets = \[/{flag=1} flag{print} flag && /\]/{exit}' "$dir/dist-workspace.toml")"
+    if printf '%s\n' "$targets_block" | grep -q '"x86_64-pc-windows-msvc"'; then
+      pass "full: dist-workspace.toml targets include x86_64-pc-windows-msvc"
+    else
+      fail "full: dist-workspace.toml targets include x86_64-pc-windows-msvc"
+    fi
   else
     if grep -qE 'cargo-dist|cargo-about' "$dir/mise.toml"; then
       fail "$preset: mise.toml excludes full release tools"
