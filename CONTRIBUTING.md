@@ -101,5 +101,5 @@ to create the draft release and tag, which dispatches `release.yml`
 
 If you are working in the gpui-foundry template repository rather than a
 generated project, the additional maintenance notes are in the "Template
-maintenance" section of [AGENTS.md](AGENTS.md) (preset pruning rules, Liquid
-placeholders, and the `.scratch/` issue tracker).
+maintenance" section of [AGENTS.md](AGENTS.md) (preset pruning rules and
+Liquid placeholders).

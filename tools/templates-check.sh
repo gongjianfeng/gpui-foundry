@@ -267,7 +267,7 @@ for preset in "${PRESETS[@]}"; do
 done
 
 FORBIDDEN=(
-  cargo-generate.toml .git .scratch docs/research docs/agents .claude target
+  cargo-generate.toml .git .claude target
   crates/cli mise.local.toml .DS_Store mise-tasks tools/templates-check.sh
   tools/templates-expected .github/workflows/templates.yml
 )

@@ -4,9 +4,6 @@ cargo_generate_version = ">=0.23.14"
 # template self-check asserts the generated file tree for every preset.
 ignore = [
   ".git",
-  ".scratch",
-  "docs/research",
-  "docs/agents",
   ".claude",
   "target",
   # `crates/cli` is documented as optional in every preset and never generated.

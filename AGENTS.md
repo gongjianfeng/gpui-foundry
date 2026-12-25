@@ -206,11 +206,9 @@ its own `tests/it.rs`.
 These notes apply when working on the gpui-foundry template itself; they are
 harmless in a generated project.
 
-- The template repository tracks work as local markdown issues under
-  `.scratch/<feature>/`; conventions live in `docs/agents/issue-tracker.md`,
-  `docs/agents/triage-labels.md` and `docs/agents/domain.md`. Those files,
-  `.scratch/`, `docs/research/` and `.claude/` are ignored by cargo-generate
-  and never reach generated projects.
+- Template-repository-only tooling (the template self-check, its expected
+  manifests and the template CI) is ignored by cargo-generate and never
+  reaches generated projects.
 - `cargo-generate.toml` selects `preset` (`minimal` default, `standard`,
   `full`). File pruning uses exact relative paths in `[conditional]` `ignore`
   arrays — no globs, and a typo fails silently, so the template self-check
